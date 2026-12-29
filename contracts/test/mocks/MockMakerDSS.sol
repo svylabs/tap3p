@@ -44,24 +44,36 @@ contract MockVat is IVat {
         can[msg.sender][usr] = 0;
     }
 
+    function _wish(address bit, address usr) internal view returns (bool) {
+        return bit == usr || can[bit][usr] == 1;
+    }
+
     function slip(bytes32 ilk, address usr, int256 wad) external {
         if (wad >= 0) gem[ilk][usr] += uint256(wad);
         else gem[ilk][usr] -= uint256(-wad);
     }
 
     function move(address src, address dst, uint256 rad) external {
+        require(_wish(src, msg.sender), "Vat/not-allowed");
         require(dai[src] >= rad, "Vat/insufficient-dai");
         dai[src] -= rad;
         dai[dst] += rad;
     }
 
     function flux(bytes32 ilk, address src, address dst, uint256 wad) external {
+        require(_wish(src, msg.sender), "Vat/not-allowed");
         require(gem[ilk][src] >= wad, "Vat/insufficient-gem");
         gem[ilk][src] -= wad;
         gem[ilk][dst] += wad;
     }
 
     function frob(bytes32 ilk, address u, address v, address w, int256 dink, int256 dart) external {
+        // Enforce real Maker DSS Vat authorization rules
+        require(dink >= 0 || _wish(u, msg.sender), "Vat/not-allowed-u");
+        require(dart <= 0 || _wish(u, msg.sender), "Vat/not-allowed-u");
+        require(dink <= 0 || _wish(v, msg.sender), "Vat/not-allowed-v");
+        require(dart >= 0 || _wish(w, msg.sender), "Vat/not-allowed-w");
+
         Urn storage urn = urns[ilk][u];
         Ilk storage i = ilks[ilk];
 
@@ -99,8 +111,16 @@ contract MockVat is IVat {
     }
 
     function burnDaiRad(address usr, uint256 rad) external {
+        require(_wish(usr, msg.sender), "Vat/not-allowed");
         require(dai[usr] >= rad, "Vat/insufficient-dai");
         dai[usr] -= rad;
+    }
+}
+
+/// @notice Minimal UrnHandler matching Maker DssCdpManager: authorizes only CdpManager in Vat.
+contract MockUrnHandler {
+    constructor(address vat) {
+        IVat(vat).hope(msg.sender);
     }
 }
 
@@ -121,27 +141,34 @@ contract MockCdpManager is ICdpManager {
         cdp = ++cdpi;
         owns[cdp] = usr;
         ilks[cdp] = ilk;
-        urns[cdp] = address(uint160(uint256(keccak256(abi.encodePacked("urn", cdp)))));
+        urns[cdp] = address(new MockUrnHandler(address(vat)));
     }
 
-    function give(uint256 cdp, address dst) external override {
-        require(owns[cdp] == msg.sender, "CdpManager/not-owner");
+    modifier cdpAllowed(uint256 cdp) {
+        address owner = owns[cdp];
+        require(msg.sender == owner || cdpCan[owner][cdp][msg.sender] == 1, "CdpManager/not-allowed");
+        _;
+    }
+
+    function cdpAllow(uint256 cdp, address usr, uint256 ok) external override cdpAllowed(cdp) {
+        cdpCan[owns[cdp]][cdp][usr] = ok;
+    }
+
+    function give(uint256 cdp, address dst) external override cdpAllowed(cdp) {
+        require(dst != address(0), "CdpManager/dst-zero");
         owns[cdp] = dst;
     }
 
-    function frob(uint256 cdp, int256 dink, int256 dart) external override {
-        require(owns[cdp] == msg.sender, "CdpManager/not-owner");
+    function frob(uint256 cdp, int256 dink, int256 dart) external override cdpAllowed(cdp) {
         address urn = urns[cdp];
         vat.frob(ilks[cdp], urn, urn, urn, dink, dart);
     }
 
-    function flux(uint256 cdp, address dst, uint256 wad) external override {
-        require(owns[cdp] == msg.sender, "CdpManager/not-owner");
+    function flux(uint256 cdp, address dst, uint256 wad) external override cdpAllowed(cdp) {
         vat.flux(ilks[cdp], urns[cdp], dst, wad);
     }
 
-    function move(uint256 cdp, address dst, uint256 rad) external override {
-        require(owns[cdp] == msg.sender, "CdpManager/not-owner");
+    function move(uint256 cdp, address dst, uint256 rad) external override cdpAllowed(cdp) {
         vat.move(urns[cdp], dst, rad);
     }
 }

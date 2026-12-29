@@ -36,12 +36,14 @@ contract MakerAdapter is ILendingAdapter {
 
     event GemJoinConfigured(bytes32 indexed ilk, address indexed gemJoin);
     event CdpOpened(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk);
+    event CdpImported(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk);
     event CdpReclaimed(uint256 indexed cdpId, address indexed borrower);
     event EncumbranceChanged(uint256 indexed cdpId, bool encumbered);
 
     error OnlyOwner();
     error OnlyHub();
     error OnlyCdpOwner();
+    error NotCdpManagerOwner();
     error PositionEncumbered();
     error UnsupportedIlk();
     error InvalidStablecoin();
@@ -105,6 +107,20 @@ contract MakerAdapter is ILendingAdapter {
         cdpOwner[cdpId] = msg.sender;
         positionId = bytes32(cdpId);
         emit CdpOpened(cdpId, msg.sender, ilk);
+    }
+
+    /// @notice Transfers custody of an existing Maker CDP into MakerAdapter so it can be protected by tap3p.
+    /// @dev Caller must be the current CDP owner in CdpManager and have called
+    ///      `cdpManager.cdpAllow(cdpId, address(makerAdapter), 1)` beforehand.
+    function importCdp(uint256 cdpId) external returns (bytes32 positionId) {
+        if (cdpManager.owns(cdpId) != msg.sender) revert NotCdpManagerOwner();
+        bytes32 ilk = cdpManager.ilks(cdpId);
+        if (gemJoins[ilk] == address(0)) revert UnsupportedIlk();
+
+        cdpManager.give(cdpId, address(this));
+        cdpOwner[cdpId] = msg.sender;
+        positionId = bytes32(cdpId);
+        emit CdpImported(cdpId, msg.sender, ilk);
     }
 
     /// @notice Returns CDP ownership back to the borrower once no protection is active.

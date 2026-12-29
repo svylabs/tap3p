@@ -33,6 +33,7 @@ interface ICdpManager {
     function urns(uint256 cdp) external view returns (address);
     function ilks(uint256 cdp) external view returns (bytes32);
     function owns(uint256 cdp) external view returns (address);
+    function cdpAllow(uint256 cdp, address usr, uint256 ok) external;
     function cdpCan(address owner, uint256 cdp, address usr) external view returns (uint256);
 }
 

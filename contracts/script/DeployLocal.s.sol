@@ -4,6 +4,8 @@ pragma solidity ^0.8.28;
 import {Tap3pHub} from "../src/Tap3pHub.sol";
 import {UnderwriterPool} from "../src/UnderwriterPool.sol";
 import {MakerAdapter} from "../src/adapters/MakerAdapter.sol";
+import {MorphoAdapter} from "../src/adapters/MorphoAdapter.sol";
+import {MarketParams} from "../src/interfaces/IMorpho.sol";
 import {MockERC20} from "../test/mocks/MockERC20.sol";
 import {
     MockCdpManager,
@@ -13,6 +15,7 @@ import {
     MockSpotter,
     MockVat
 } from "../test/mocks/MockMakerDSS.sol";
+import {MockMorpho, MockMorphoOracle} from "../test/mocks/MockMorpho.sol";
 import {MockSwapRouter} from "../test/mocks/MockSwapRouter.sol";
 
 interface VmScript {
@@ -21,10 +24,11 @@ interface VmScript {
     function writeFile(string calldata path, string calldata data) external;
     function toString(address value) external pure returns (string memory);
     function toString(uint256 value) external pure returns (string memory);
+    function toString(bytes32 value) external pure returns (string memory);
 }
 
 /// @title DeployLocal
-/// @notice Deploys and seeds a complete tap3p + Mock Maker DSS test environment on local Anvil (chainId 31337).
+/// @notice Deploys and seeds a complete tap3p + Mock Maker DSS + Mock Morpho Blue test environment on local Anvil.
 contract DeployLocal {
     VmScript internal constant vm = VmScript(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -41,12 +45,38 @@ contract DeployLocal {
 
     bytes32 internal constant ETH_A = bytes32("ETH-A");
 
+    struct Deployed {
+        address weth;
+        address dai;
+        address vat;
+        address cdpManager;
+        address daiJoin;
+        address ethJoin;
+        address spotter;
+        address jug;
+        address swapRouter;
+        address morpho;
+        address morphoOracle;
+        address tap3pHub;
+        address makerAdapter;
+        address morphoAdapter;
+        address corePool;
+        address alphaPool;
+        uint256 starterCdpId;
+        bytes32 morphoMarketId;
+    }
+
     function run() external {
-        // 1. Deploy core & Maker DSS mocks as Deployer (#0)
+        Deployed memory d;
+        MarketParams memory morphoMarket;
+
+        // 1. Deploy core, Maker DSS mocks, & Morpho Blue mocks as Deployer (#0)
         vm.startBroadcast(DEPLOYER_PK);
 
         MockERC20 weth = new MockERC20("Wrapped Ether", "WETH");
         MockERC20 dai = new MockERC20("Dai Stablecoin", "DAI");
+        d.weth = address(weth);
+        d.dai = address(dai);
 
         MockVat vat = new MockVat();
         MockCdpManager cdpManager = new MockCdpManager(address(vat));
@@ -55,17 +85,45 @@ contract DeployLocal {
         MockSpotter spotter = new MockSpotter();
         MockJug jug = new MockJug(address(vat));
         MockSwapRouter swapRouter = new MockSwapRouter();
+        MockMorpho morpho = new MockMorpho();
+        MockMorphoOracle morphoOracle = new MockMorphoOracle(3200e36);
+
+        d.vat = address(vat);
+        d.cdpManager = address(cdpManager);
+        d.daiJoin = address(daiJoin);
+        d.ethJoin = address(ethJoin);
+        d.spotter = address(spotter);
+        d.jug = address(jug);
+        d.swapRouter = address(swapRouter);
+        d.morpho = address(morpho);
+        d.morphoOracle = address(morphoOracle);
 
         // 125% liquidation ratio (80% LLTV), WETH = $3,200 -> spot = $2,560 RAY
         spotter.setIlk(ETH_A, 1.25e27);
         vat.initIlk(ETH_A, 1e27, 2560e27);
         swapRouter.setPrice(address(weth), 3200e18);
 
+        // Create Morpho Blue WETH / DAI market (86% LLTV)
+        morphoMarket = MarketParams({
+            loanToken: address(dai),
+            collateralToken: address(weth),
+            oracle: address(morphoOracle),
+            irm: address(0),
+            lltv: 0.86e18
+        });
+        morpho.createMarket(morphoMarket);
+        d.morphoMarketId = morpho.id(morphoMarket);
+
         Tap3pHub hub = new Tap3pHub(DEPLOYER, address(swapRouter));
         MakerAdapter makerAdapter = new MakerAdapter(
             address(hub), DEPLOYER, address(vat), address(cdpManager), address(daiJoin), address(spotter), address(jug)
         );
         makerAdapter.setGemJoin(ETH_A, address(ethJoin));
+        MorphoAdapter morphoAdapter = new MorphoAdapter(address(hub), DEPLOYER, address(morpho));
+
+        d.tap3pHub = address(hub);
+        d.makerAdapter = address(makerAdapter);
+        d.morphoAdapter = address(morphoAdapter);
 
         UnderwriterPool corePool = new UnderwriterPool(
             address(hub),
@@ -84,6 +142,7 @@ contract DeployLocal {
             })
         );
         corePool.setAllowedAdapter(address(makerAdapter), true);
+        corePool.setAllowedAdapter(address(morphoAdapter), true);
         corePool.setAllowedCollateral(address(weth), true);
 
         UnderwriterPool alphaPool = new UnderwriterPool(
@@ -103,58 +162,77 @@ contract DeployLocal {
             })
         );
         alphaPool.setAllowedAdapter(address(makerAdapter), true);
+        alphaPool.setAllowedAdapter(address(morphoAdapter), true);
         alphaPool.setAllowedCollateral(address(weth), true);
 
+        d.corePool = address(corePool);
+        d.alphaPool = address(alphaPool);
+
         hub.setAdapter(address(makerAdapter), true);
+        hub.setAdapter(address(morphoAdapter), true);
         hub.setPool(address(corePool), true);
         hub.setPool(address(alphaPool), true);
 
         // Mint test tokens to Anvil accounts
-        weth.mint(BORROWER, 50e18);
+        weth.mint(BORROWER, 100e18);
         dai.mint(BORROWER, 10_000e18);
-        dai.mint(LP, 500_000e18);
+        dai.mint(LP, 800_000e18);
         dai.mint(UW1, 100_000e18);
         dai.mint(UW2, 100_000e18);
 
         vm.stopBroadcast();
 
-        // 2. LP (#2) seeds liquidity into Core Pool ($250k) & Alpha Pool ($150k)
+        // 2. LP (#2) seeds liquidity into Core Pool ($250k), Alpha Pool ($150k), & Morpho Market ($300k)
         vm.startBroadcast(LP_PK);
         dai.approve(address(corePool), 250_000e18);
         corePool.deposit(250_000e18);
         dai.approve(address(alphaPool), 150_000e18);
         alphaPool.deposit(150_000e18);
+        dai.approve(address(morpho), 300_000e18);
+        morpho.supply(morphoMarket, 300_000e18, 0, LP, "");
         vm.stopBroadcast();
 
         // 3. Borrower (#1) opens starter Maker CDP #1: 30 WETH collateral, $65,000 DAI debt
         vm.startBroadcast(BORROWER_PK);
-        (uint256 cdpId,) = makerAdapter.openCdp(ETH_A);
+        (d.starterCdpId,) = makerAdapter.openCdp(ETH_A);
         weth.approve(address(makerAdapter), 30e18);
-        makerAdapter.depositCollateral(cdpId, 30e18);
-        makerAdapter.borrowUserDai(cdpId, 65_000e18);
+        makerAdapter.depositCollateral(d.starterCdpId, 30e18);
+        makerAdapter.borrowUserDai(d.starterCdpId, 65_000e18);
         vm.stopBroadcast();
 
         // 4. Write deployment manifest to deployments/local.json
-        string memory json = string.concat(
+        _writeManifest(d);
+    }
+
+    function _writeManifest(Deployed memory d) internal {
+        string memory part1 = string.concat(
             "{\n",
             '  "chainId": 31337,\n',
             '  "rpcUrl": "http://127.0.0.1:8545",\n',
             '  "contracts": {\n',
-            '    "weth": "', vm.toString(address(weth)), '",\n',
-            '    "dai": "', vm.toString(address(dai)), '",\n',
-            '    "vat": "', vm.toString(address(vat)), '",\n',
-            '    "cdpManager": "', vm.toString(address(cdpManager)), '",\n',
-            '    "daiJoin": "', vm.toString(address(daiJoin)), '",\n',
-            '    "ethJoin": "', vm.toString(address(ethJoin)), '",\n',
-            '    "spotter": "', vm.toString(address(spotter)), '",\n',
-            '    "jug": "', vm.toString(address(jug)), '",\n',
-            '    "swapRouter": "', vm.toString(address(swapRouter)), '",\n',
-            '    "tap3pHub": "', vm.toString(address(hub)), '",\n',
-            '    "makerAdapter": "', vm.toString(address(makerAdapter)), '",\n',
-            '    "corePool": "', vm.toString(address(corePool)), '",\n',
-            '    "alphaPool": "', vm.toString(address(alphaPool)), '"\n',
-            "  },\n",
-            '  "starterCdpId": ', vm.toString(cdpId), ",\n",
+            '    "weth": "', vm.toString(d.weth), '",\n',
+            '    "dai": "', vm.toString(d.dai), '",\n',
+            '    "vat": "', vm.toString(d.vat), '",\n',
+            '    "cdpManager": "', vm.toString(d.cdpManager), '",\n',
+            '    "daiJoin": "', vm.toString(d.daiJoin), '",\n',
+            '    "ethJoin": "', vm.toString(d.ethJoin), '",\n',
+            '    "spotter": "', vm.toString(d.spotter), '",\n',
+            '    "jug": "', vm.toString(d.jug), '",\n'
+        );
+        string memory part2 = string.concat(
+            '    "swapRouter": "', vm.toString(d.swapRouter), '",\n',
+            '    "morpho": "', vm.toString(d.morpho), '",\n',
+            '    "morphoOracle": "', vm.toString(d.morphoOracle), '",\n',
+            '    "tap3pHub": "', vm.toString(d.tap3pHub), '",\n',
+            '    "makerAdapter": "', vm.toString(d.makerAdapter), '",\n',
+            '    "morphoAdapter": "', vm.toString(d.morphoAdapter), '",\n',
+            '    "corePool": "', vm.toString(d.corePool), '",\n',
+            '    "alphaPool": "', vm.toString(d.alphaPool), '"\n',
+            "  },\n"
+        );
+        string memory part3 = string.concat(
+            '  "starterCdpId": ', vm.toString(d.starterCdpId), ",\n",
+            '  "morphoMarketId": "', vm.toString(d.morphoMarketId), '",\n',
             '  "accounts": {\n',
             '    "deployer": "', vm.toString(DEPLOYER), '",\n',
             '    "borrower": "', vm.toString(BORROWER), '",\n',
@@ -164,6 +242,6 @@ contract DeployLocal {
             "  }\n",
             "}\n"
         );
-        vm.writeFile("deployments/local.json", json);
+        vm.writeFile("deployments/local.json", string.concat(part1, part2, part3));
     }
 }

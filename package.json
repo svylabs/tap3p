@@ -13,7 +13,8 @@
     "anvil:fork": "bash contracts/scripts/start-fork.sh",
     "anvil:deploy": "cd contracts && mkdir -p deployments && forge script script/DeployLocal.s.sol:DeployLocal --rpc-url http://127.0.0.1:8545 --broadcast",
     "anvil:deploy:fork": "cd contracts && mkdir -p deployments && forge script script/DeployMainnetFork.s.sol:DeployMainnetFork --rpc-url http://127.0.0.1:8545 --broadcast",
-    "contracts:test": "cd contracts && forge test -vv"
+    "contracts:test": "cd contracts && forge test -vv",
+    "contracts:test:anvil": "node --test contracts/test/anvil.integration.test.mjs"
   },
   "dependencies": {
     "katex": "^0.19.4",
