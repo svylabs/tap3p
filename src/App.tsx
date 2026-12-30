@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { History, X, Plus } from 'lucide-react';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import {
@@ -24,14 +24,64 @@ import { AprSimulator } from './components/AprSimulator';
 
 const SHOW_LIVE_ONCHAIN = false;
 
+type View = 'landing' | 'app' | 'whitepaper';
 type Tab = 'onchain' | 'borrower' | 'apr' | 'intents' | 'pools';
 type FlowStep = 1 | 2 | 3;
 
+const DEFAULT_APP_TAB: Tab = SHOW_LIVE_ONCHAIN ? 'onchain' : 'borrower';
+
+function parseRoute(pathname: string): { view: View; tab: Tab } {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/whitepaper') {
+    return { view: 'whitepaper', tab: DEFAULT_APP_TAB };
+  }
+  if (clean === '/app' || clean.startsWith('/app/')) {
+    const sub = clean.slice('/app'.length).replace(/^\/+/, '');
+    if (sub === 'apr') return { view: 'app', tab: 'apr' };
+    if (sub === 'intents') return { view: 'app', tab: 'intents' };
+    if (sub === 'pools') return { view: 'app', tab: 'pools' };
+    if (sub === 'onchain' && SHOW_LIVE_ONCHAIN) {
+      return { view: 'app', tab: 'onchain' };
+    }
+    return { view: 'app', tab: 'borrower' };
+  }
+  return { view: 'landing', tab: DEFAULT_APP_TAB };
+}
+
+function buildRoutePath(view: View, tab: Tab): string {
+  if (view === 'landing') return '/';
+  if (view === 'whitepaper') return '/whitepaper';
+  if (tab === 'apr') return '/app/apr';
+  if (tab === 'intents') return '/app/intents';
+  if (tab === 'pools') return '/app/pools';
+  if (tab === 'onchain' && SHOW_LIVE_ONCHAIN) return '/app/onchain';
+  return '/app';
+}
+
 export function App() {
-  const [view, setView] = useState<'landing' | 'app' | 'whitepaper'>('landing');
-  const [activeTab, setActiveTab] = useState<Tab>(
-    SHOW_LIVE_ONCHAIN ? 'onchain' : 'borrower'
-  );
+  const initialRoute = parseRoute(window.location.pathname);
+  const [view, setView] = useState<View>(initialRoute.view);
+  const [activeTab, setActiveTab] = useState<Tab>(initialRoute.tab);
+
+  const navigate = (nextView: View, nextTab?: Tab) => {
+    const resolvedTab = nextTab ?? activeTab;
+    setView(nextView);
+    if (nextTab) setActiveTab(nextTab);
+    const nextPath = buildRoutePath(nextView, resolvedTab);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseRoute(window.location.pathname);
+      setView(next.view);
+      setActiveTab(next.tab);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [step, setStep] = useState<FlowStep>(1);
   const [currentDay, setCurrentDay] = useState<number>(0);
   const [prices, setPrices] =
@@ -517,11 +567,8 @@ export function App() {
   if (view === 'landing') {
     return (
       <LandingPage
-        onLaunchApp={(tab) => {
-          if (tab) setActiveTab(tab);
-          setView('app');
-        }}
-        onOpenWhitepaper={() => setView('whitepaper')}
+        onLaunchApp={(tab) => navigate('app', tab ?? DEFAULT_APP_TAB)}
+        onOpenWhitepaper={() => navigate('whitepaper')}
       />
     );
   }
@@ -529,8 +576,8 @@ export function App() {
   if (view === 'whitepaper') {
     return (
       <WhitepaperView
-        onBack={() => setView('landing')}
-        onLaunchApp={() => setView('app')}
+        onBack={() => navigate('landing')}
+        onLaunchApp={() => navigate('app', DEFAULT_APP_TAB)}
       />
     );
   }
@@ -541,7 +588,7 @@ export function App() {
       <header className="border-b border-zinc-800/70 bg-[#0a0b0e]/90 backdrop-blur sticky top-0 z-30">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <button
-            onClick={() => setView('landing')}
+            onClick={() => navigate('landing')}
             className="cursor-pointer hover:opacity-90 transition"
             title="Back to tap3p Home"
           >
@@ -564,7 +611,7 @@ export function App() {
             ].map((item) => (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigate('app', item.id)}
                 className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition cursor-pointer inline-flex items-center gap-1.5 ${
                   activeTab === item.id
                     ? 'bg-zinc-800/90 text-white'
@@ -607,7 +654,7 @@ export function App() {
       <main className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
         {SHOW_LIVE_ONCHAIN && activeTab === 'onchain' && (
           <OnChainWorkspace
-            onSwitchToSimulator={() => setActiveTab('borrower')}
+            onSwitchToSimulator={() => navigate('app', 'borrower')}
           />
         )}
 
@@ -708,7 +755,7 @@ export function App() {
                 pools={pools}
                 onCreateFokIntent={handleCreateFokIntent}
                 onActivateInstant={handleActivateInstant}
-                onJumpToPools={() => setActiveTab('pools')}
+                onJumpToPools={() => navigate('app', 'pools')}
               />
             )}
 
@@ -747,7 +794,7 @@ export function App() {
             onSelectLoanInBorrower={(loanId) => {
               setSelectedLoanId(loanId);
               setStep(3);
-              setActiveTab('borrower');
+              navigate('app', 'borrower');
             }}
           />
         )}

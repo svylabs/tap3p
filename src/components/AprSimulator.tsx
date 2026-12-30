@@ -26,9 +26,10 @@ interface AprSimulatorProps {
   pools: UnderwriterPoolConfig[];
 }
 
-const MIN_DURATION_DAYS = 2;
+const MIN_DURATION_DAYS = 1;
+const DEFAULT_DURATION_DAYS = 2;
 const MAX_DURATION_DAYS = 14;
-const DURATION_BENCHMARKS = [2, 3, 5, 7, 10, 14];
+const DURATION_BENCHMARKS = [1, 2, 3, 5, 7, 10, 14];
 
 function formatSignedUsd(value: number): string {
   if (Math.abs(value) < 0.005) return '$0';
@@ -48,7 +49,9 @@ export const AprSimulator: React.FC<AprSimulatorProps> = ({ pools }) => {
   const [protocolId, setProtocolId] = useState<ProtocolId>('morpho');
   const [borrowApr, setBorrowApr] = useState<number>(PROTOCOLS.morpho.borrowApr);
   const [coverageUsd, setCoverageUsd] = useState<number>(30_000);
-  const [durationDays, setDurationDays] = useState<number>(MIN_DURATION_DAYS);
+  const [durationDays, setDurationDays] = useState<number>(
+    DEFAULT_DURATION_DAYS
+  );
   const [initialLtv, setInitialLtv] = useState<number>(0.65);
 
   // Instant pool pricing parameters
@@ -100,7 +103,7 @@ export const AprSimulator: React.FC<AprSimulatorProps> = ({ pools }) => {
     setProtocolId('morpho');
     setBorrowApr(PROTOCOLS.morpho.borrowApr);
     setCoverageUsd(30_000);
-    setDurationDays(MIN_DURATION_DAYS);
+    setDurationDays(DEFAULT_DURATION_DAYS);
     setInitialLtv(0.65);
     setSelectedPoolId(p?.id ?? 'custom');
     setBaseDailyFeeRate(p?.baseDailyFeeRate ?? 0.0005);
@@ -467,8 +470,8 @@ export const AprSimulator: React.FC<AprSimulatorProps> = ({ pools }) => {
               className="w-full h-1.5 cursor-pointer"
             />
             <div className="flex justify-between text-[11px] font-mono text-zinc-500 mt-1">
-              <span>2d</span>
-              <span>6d</span>
+              <span>1d</span>
+              <span>5d</span>
               <span>10d</span>
               <span>14d</span>
             </div>
@@ -1097,7 +1100,7 @@ export const AprSimulator: React.FC<AprSimulatorProps> = ({ pools }) => {
             })}
 
             {/* X-axis labels */}
-            {[2, 5, 8, 11, 14].map((d) => (
+            {[1, 3, 7, 10, 14].map((d) => (
               <text
                 key={d}
                 x={mapDayX(d)}
