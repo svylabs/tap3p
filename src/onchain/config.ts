@@ -56,6 +56,10 @@ export const MAINNET_ADDRESSES = {
   JUG: '0x19c0976f590D67707E62397C87829d896Dc0f1F1' as Address,
   // Morpho Blue
   MORPHO_BLUE: '0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb' as Address,
+  // Aave v3
+  AAVE_V3_POOL: '0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2' as Address,
+  AAVE_V3_ORACLE: '0x54586bE62E3c3580375aE3723C145253060Ca0C2' as Address,
+  AAVE_V3_DATA_PROVIDER: '0x41393e5e337606dc3821075Af65AeE84D7688CBD' as Address,
   // Uniswap v3
   UNISWAP_V3_ROUTER: '0xE592427A0AEce92De3Edee1F18E0157C05861564' as Address,
 } as const;
@@ -71,6 +75,7 @@ export interface Tap3pDeploymentAddresses {
   tap3pHub: string;
   makerAdapter: string;
   morphoAdapter: string;
+  aaveAdapter: string;
   daiPool: string;
   usdcPool: string;
 }
@@ -79,6 +84,7 @@ export const EMPTY_DEPLOYMENT: Tap3pDeploymentAddresses = {
   tap3pHub: '',
   makerAdapter: '',
   morphoAdapter: '',
+  aaveAdapter: '',
   daiPool: '',
   usdcPool: '',
 };

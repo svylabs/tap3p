@@ -43,6 +43,7 @@ import {
   saveDeployment,
 } from '../onchain/config';
 import {
+  AAVE_ADAPTER_ABI,
   CDP_MANAGER_ABI,
   ERC20_ABI,
   MAKER_ADAPTER_ABI,
@@ -55,7 +56,7 @@ import {
   VAT_ABI,
 } from '../onchain/abis';
 
-type LiveProtocol = 'morpho' | 'maker';
+type LiveProtocol = 'morpho' | 'maker' | 'aave';
 type WizardStep = 1 | 2 | 3;
 type PathChoice = 'choose' | 'existing' | 'new' | 'load';
 
@@ -163,13 +164,17 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
   const [txLogs, setTxLogs] = useState<TxLogItem[]>([]);
 
   const isMorpho = protocol === 'morpho';
-  const loanDecimals = isMorpho ? 6 : 18;
-  const loanSymbol = isMorpho ? 'USDC' : 'DAI';
+  const isAave = protocol === 'aave';
+  const isMaker = protocol === 'maker';
+  const loanDecimals = isMaker ? 18 : 6;
+  const loanSymbol = isMaker ? 'DAI' : 'USDC';
   const collateralSymbol = isMorpho ? 'wstETH' : 'WETH';
   const adapterAddr = isMorpho
     ? deployment.morphoAdapter
-    : deployment.makerAdapter;
-  const poolAddr = isMorpho ? deployment.usdcPool : deployment.daiPool;
+    : isAave
+      ? deployment.aaveAdapter
+      : deployment.makerAdapter;
+  const poolAddr = isMaker ? deployment.daiPool : deployment.usdcPool;
 
   const deploymentReady =
     isAddress(deployment.tap3pHub) &&
@@ -197,6 +202,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
             tap3pHub: data.tap3pContracts.tap3pHub ?? '',
             makerAdapter: data.tap3pContracts.makerAdapter ?? '',
             morphoAdapter: data.tap3pContracts.morphoAdapter ?? '',
+            aaveAdapter: data.tap3pContracts.aaveAdapter ?? '',
             daiPool:
               data.tap3pContracts.daiPool ?? data.tap3pContracts.corePool ?? '',
             usdcPool:
@@ -325,7 +331,11 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
       const posHex = padHex(toHex(numericId), { size: 32 });
       const st = await publicClient.readContract({
         address: adapterAddr as Address,
-        abi: isMorpho ? MORPHO_ADAPTER_ABI : MAKER_ADAPTER_ABI,
+        abi: isMorpho
+          ? MORPHO_ADAPTER_ABI
+          : isAave
+            ? AAVE_ADAPTER_ABI
+            : MAKER_ADAPTER_ABI,
         functionName: 'getPositionState',
         args: [posHex],
       });
@@ -369,7 +379,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
         protectionExpiresAt: protExpiresAt,
       });
     },
-    [publicClient, adapterAddr, deployment.tap3pHub, isMorpho]
+    [publicClient, adapterAddr, deployment.tap3pHub, isMorpho, isAave]
   );
 
   // Live on-chain pool quote whenever position / coverage / duration changes
@@ -505,6 +515,54 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
       if (!h4) return;
       setShowProtectionForm(false);
       await Promise.all([loadPositionById(nonceBefore), refreshChainData()]);
+    } else if (isAave) {
+      const nonceBefore = await publicClient.readContract({
+        address: adapterAddr as Address,
+        abi: AAVE_ADAPTER_ABI,
+        functionName: 'nextPositionNonce',
+      });
+      const h1 = await sendTx('AaveAdapter.openPosition(WETH, USDC)', () =>
+        walletClient.writeContract({
+          address: adapterAddr as Address,
+          abi: AAVE_ADAPTER_ABI,
+          functionName: 'openPosition',
+          args: [MAINNET_ADDRESSES.WETH, MAINNET_ADDRESSES.USDC],
+        })
+      );
+      if (!h1) return;
+      const posHex = padHex(toHex(nonceBefore), { size: 32 });
+
+      const h2 = await sendTx('Approve WETH', () =>
+        walletClient.writeContract({
+          address: MAINNET_ADDRESSES.WETH,
+          abi: ERC20_ABI,
+          functionName: 'approve',
+          args: [adapterAddr as Address, collUnits],
+        })
+      );
+      if (!h2) return;
+
+      const h3 = await sendTx('AaveAdapter.supplyCollateral', () =>
+        walletClient.writeContract({
+          address: adapterAddr as Address,
+          abi: AAVE_ADAPTER_ABI,
+          functionName: 'supplyCollateral',
+          args: [posHex, collUnits],
+        })
+      );
+      if (!h3) return;
+
+      const h4 = await sendTx('AaveAdapter.borrowUser (USDC)', () =>
+        walletClient.writeContract({
+          address: adapterAddr as Address,
+          abi: AAVE_ADAPTER_ABI,
+          functionName: 'borrowUser',
+          args: [posHex, borrowUnits],
+        })
+      );
+      if (!h4) return;
+      setShowProtectionForm(false);
+      await Promise.all([loadPositionById(nonceBefore), refreshChainData()]);
     } else {
       const h1 = await sendTx('MakerAdapter.openCdp(ETH-A)', () =>
         walletClient.writeContract({
@@ -620,9 +678,9 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
   const handleActivateProtection = async () => {
     if (!walletClient || !position || !deploymentReady) return;
     const covUnits = parseUnits(coverageInput || '0', loanDecimals);
-    const stableAddr = isMorpho
-      ? MAINNET_ADDRESSES.USDC
-      : MAINNET_ADDRESSES.DAI;
+    const stableAddr = isMaker
+      ? MAINNET_ADDRESSES.DAI
+      : MAINNET_ADDRESSES.USDC;
 
     if (fundingModel === 'instant') {
       if (!quote || !quote.eligible) return;
@@ -690,9 +748,9 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
 
   const handleEarlyRepay = async () => {
     if (!walletClient || !position || position.activeProtectionId === 0n) return;
-    const stableAddr = isMorpho
-      ? MAINNET_ADDRESSES.USDC
-      : MAINNET_ADDRESSES.DAI;
+    const stableAddr = isMaker
+      ? MAINNET_ADDRESSES.DAI
+      : MAINNET_ADDRESSES.USDC;
     const h1 = await sendTx(`Approve ${loanSymbol} principal`, () =>
       walletClient.writeContract({
         address: stableAddr,
@@ -883,8 +941,9 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                 ['tap3pHub', 'Tap3pHub'],
                 ['makerAdapter', 'MakerAdapter'],
                 ['morphoAdapter', 'MorphoAdapter'],
+                ['aaveAdapter', 'AaveAdapter (New Loans)'],
                 ['daiPool', 'DAI Pool (Maker)'],
-                ['usdcPool', 'USDC Pool (Morpho)'],
+                ['usdcPool', 'USDC Pool (Morpho / Aave)'],
               ] as const
             ).map(([key, label]) => (
               <div key={key}>
@@ -1039,7 +1098,10 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
-                  onClick={() => setPathChoice('existing')}
+                  onClick={() => {
+                    if (protocol === 'aave') setProtocol('morpho');
+                    setPathChoice('existing');
+                  }}
                   className="text-left p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-indigo-500/70 hover:bg-zinc-900 transition cursor-pointer flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-2.5">
@@ -1123,8 +1185,12 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                 </span>
               </div>
 
-              {/* Protocol Selector */}
-              <div className="grid grid-cols-2 gap-2.5">
+              {/* Protocol Selector (Aave v3 is New Loans / Load only, not Existing Loans) */}
+              <div
+                className={`grid gap-2.5 ${
+                  pathChoice === 'existing' ? 'grid-cols-2' : 'grid-cols-3'
+                }`}
+              >
                 <button
                   onClick={() => {
                     setProtocol('morpho');
@@ -1147,7 +1213,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                     setCollateralInput('80');
                   }}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                    !isMorpho
+                    isMaker
                       ? 'bg-zinc-800 border-emerald-500 text-white'
                       : 'bg-zinc-900/50 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                   }`}
@@ -1157,6 +1223,24 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                     ETH-A · WETH → DAI
                   </div>
                 </button>
+                {pathChoice !== 'existing' && (
+                  <button
+                    onClick={() => {
+                      setProtocol('aave');
+                      setCollateralInput('80');
+                    }}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      isAave
+                        ? 'bg-zinc-800 border-purple-500 text-white'
+                        : 'bg-zinc-900/50 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <div className="text-sm font-semibold">Aave v3</div>
+                    <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                      WETH → USDC · New Loans Only
+                    </div>
+                  </button>
+                )}
               </div>
 
               {pathChoice === 'new' && (
@@ -1197,7 +1281,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                   >
                     {busy
                       ? busy
-                      : `Open ${isMorpho ? 'Morpho Blue' : 'Maker ETH-A'} Loan`}
+                      : `Open ${isMorpho ? 'Morpho Blue' : isAave ? 'Aave v3' : 'Maker ETH-A'} Loan`}
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -1297,7 +1381,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="text-xs text-zinc-400 font-mono">
-                  {isMorpho ? 'Morpho Blue' : 'Maker ETH-A'} · Position #
+                  {isMorpho ? 'Morpho Blue' : isAave ? 'Aave v3' : 'Maker ETH-A'} · Position #
                   {position.numericId.toString()}
                 </div>
                 <div className="text-2xl font-semibold text-white font-mono mt-1">
@@ -1371,7 +1455,7 @@ export const OnChainWorkspace: React.FC<OnChainWorkspaceProps> = ({
                   Your loan is active. Ready to add liquidation protection?
                 </div>
                 <div className="flex items-center gap-2">
-                  {!isMorpho && (
+                  {isMaker && (
                     <button
                       disabled={!!busy}
                       onClick={handleReclaimMakerCdp}

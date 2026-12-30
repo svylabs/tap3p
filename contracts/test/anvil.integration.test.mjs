@@ -339,9 +339,11 @@ describe("Anvil End-to-End Tests with Mock Maker DSS Contracts", () => {
     assert.equal(st.lltvWad, (8n * WAD) / 10n);
     assert.equal(st.isEncumbered, false);
 
-    // Verify MakerAdapter holds custody of CDP #1 in MockCdpManager
+    // Verify isolated MakerPositionVault holds custody of CDP #1 in MockCdpManager
+    const cdp1Vault = castCall(deployment.contracts.makerAdapter, "cdpVault(uint256)(address)", [1]).toLowerCase();
     const cdpOwnerInManager = castCall(deployment.contracts.cdpManager, "owns(uint256)(address)", [1]).toLowerCase();
-    assert.equal(cdpOwnerInManager, deployment.contracts.makerAdapter.toLowerCase());
+    assert.notEqual(cdp1Vault, deployment.contracts.makerAdapter.toLowerCase());
+    assert.equal(cdpOwnerInManager, cdp1Vault);
   });
 
   it("executes Instant Protection -> encumbrance -> crash/recovery -> Stage 1 full re-borrow settlement", async () => {
@@ -680,10 +682,14 @@ describe("Anvil End-to-End Tests with Mock Maker DSS Contracts", () => {
 
     const urn = castCall(cdpManager, "urns(uint256)(address)", [1]);
 
-    // 1. Blocked via MakerAdapter while encumbered
+    // 1. Blocked via MakerAdapter while encumbered (borrow, repay, withdraw, reclaim, execute)
     assertTxReverts(
       () => castSend(PK.borrower, makerAdapter, "borrowUserDai(uint256,uint256)", [1, 1_000n * WAD]),
       "makerAdapter.borrowUserDai while encumbered"
+    );
+    assertTxReverts(
+      () => castSend(PK.borrower, makerAdapter, "repayUserDebt(uint256,uint256)", [1, 1_000n * WAD]),
+      "makerAdapter.repayUserDebt while encumbered"
     );
     assertTxReverts(
       () => castSend(PK.borrower, makerAdapter, "withdrawCollateral(uint256,uint256)", [1, WAD]),
@@ -692,6 +698,16 @@ describe("Anvil End-to-End Tests with Mock Maker DSS Contracts", () => {
     assertTxReverts(
       () => castSend(PK.borrower, makerAdapter, "reclaimCdp(uint256)", [1]),
       "makerAdapter.reclaimCdp while encumbered"
+    );
+    assertTxReverts(
+      () =>
+        castSend(PK.borrower, makerAdapter, "execute(bytes32,address,uint256,bytes)", [
+          POS_1_HEX,
+          cdpManager,
+          0,
+          "0x",
+        ]),
+      "makerAdapter.execute while encumbered"
     );
     assertTxReverts(
       () => castSend(PK.borrower, makerAdapter, "setEncumbered(bytes32,bool)", [POS_1_HEX, false]),
@@ -802,10 +818,11 @@ describe("Anvil End-to-End Tests with Mock Maker DSS Contracts", () => {
     castSend(PK.borrower, makerAdapter, "importCdp(uint256)", [cdpId]);
     logStep(`Opened CDP #${cdpId} directly on CdpManager (20 WETH / 40,000 DAI), granted prior delegate, transferred to MakerAdapter`);
 
+    const cdpVault = castCall(makerAdapter, "cdpVault(uint256)(address)", [cdpId]).toLowerCase();
     assert.equal(
       castCall(cdpManager, "owns(uint256)(address)", [cdpId]).toLowerCase(),
-      makerAdapter.toLowerCase(),
-      "MakerAdapter holds custody of transferred CDP"
+      cdpVault,
+      "Isolated MakerPositionVault holds custody of transferred CDP"
     );
 
     // 3. Activate protection on transferred CDP #2
@@ -924,8 +941,22 @@ describe("Anvil End-to-End Tests with Mock Maker DSS Contracts", () => {
       "morphoAdapter.borrowUser while encumbered"
     );
     assertTxReverts(
+      () => castSend(PK.borrower, morphoAdapter, "repayUserDebt(bytes32,uint256)", [posIdHex, 1_000n * WAD]),
+      "morphoAdapter.repayUserDebt while encumbered"
+    );
+    assertTxReverts(
       () => castSend(PK.borrower, morphoAdapter, "withdrawCollateral(bytes32,uint256)", [posIdHex, WAD]),
       "morphoAdapter.withdrawCollateral while encumbered"
+    );
+    assertTxReverts(
+      () =>
+        castSend(PK.borrower, morphoAdapter, "execute(bytes32,address,uint256,bytes)", [
+          posIdHex,
+          morpho,
+          0,
+          "0x",
+        ]),
+      "morphoAdapter.execute while encumbered"
     );
     assertTxReverts(
       () =>

@@ -12,9 +12,34 @@ import {WadMath} from "../libraries/WadMath.sol";
 contract MorphoPositionVault {
     address public immutable adapter;
 
+    error OnlyAdapter();
+
+    modifier onlyAdapter() {
+        if (msg.sender != adapter) revert OnlyAdapter();
+        _;
+    }
+
     constructor(address morpho) {
         adapter = msg.sender;
         IMorpho(morpho).setAuthorization(msg.sender, true);
+    }
+
+    receive() external payable {}
+
+    /// @notice Executes a call as this isolated Morpho position vault (callable exclusively by MorphoAdapter).
+    function execute(address target, uint256 value, bytes calldata data)
+        external
+        payable
+        onlyAdapter
+        returns (bytes memory result)
+    {
+        (bool ok, bytes memory ret) = target.call{value: value}(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+        return ret;
     }
 }
 
@@ -61,6 +86,7 @@ contract MorphoAdapter is ILendingAdapter, IMorphoFlashLoanCallback {
         uint256 collateral,
         uint256 debtAssets
     );
+    event PositionExecuted(bytes32 indexed positionId, address indexed target, bytes4 selector);
     event EncumbranceChanged(bytes32 indexed positionId, bool encumbered);
 
     error OnlyOwner();
@@ -73,6 +99,8 @@ contract MorphoAdapter is ILendingAdapter, IMorphoFlashLoanCallback {
     error InvalidStablecoin();
     error InvalidAmount();
     error InvalidFlashLoanContext();
+    error InvalidTarget();
+    error CustodyInvariantViolated();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
@@ -194,6 +222,32 @@ contract MorphoAdapter is ILendingAdapter, IMorphoFlashLoanCallback {
         WadMath.safeApprove(mp.loanToken, address(morpho), assets);
     }
 
+    /// @notice Single generic entrypoint allowing the borrower to execute arbitrary protocol calls
+    ///         (borrow, repay, accrueInterest, supply/withdraw, claim rewards, etc.) directly from
+    ///         their isolated MorphoPositionVault whenever protection is INACTIVE.
+    /// @dev Enforces caller ownership, inactive protection, non-self target, and post-call custody
+    ///      invariant (MorphoAdapter must remain authorized on Morpho Blue for this vault).
+    function execute(bytes32 positionId, address target, uint256 value, bytes calldata data)
+        external
+        payable
+        onlyPositionOwner(positionId)
+        whenNotEncumbered(positionId)
+        returns (bytes memory result)
+    {
+        if (target == address(0) || target == address(this)) revert InvalidTarget();
+        PositionRecord storage rec = positions[positionId];
+
+        result = MorphoPositionVault(payable(rec.vault)).execute{value: msg.value}(target, value, data);
+
+        // Post-call custody invariant: borrower cannot revoke MorphoAdapter authorization via execute()
+        if (!morpho.isAuthorized(rec.vault, address(this))) {
+            revert CustodyInvariantViolated();
+        }
+
+        bytes4 selector = data.length >= 4 ? bytes4(data[:4]) : bytes4(0);
+        emit PositionExecuted(positionId, target, selector);
+    }
+
     /// @notice Borrower supplies collateral into their custodial Morpho vault (allowed even while protected).
     function supplyCollateral(bytes32 positionId, uint256 amount) external onlyPositionOwner(positionId) {
         if (amount == 0) revert InvalidAmount();
@@ -225,8 +279,12 @@ contract MorphoAdapter is ILendingAdapter, IMorphoFlashLoanCallback {
         morpho.borrow(rec.marketParams, amount, 0, rec.vault, msg.sender);
     }
 
-    /// @notice Borrower repays debt directly (allowed even while protected).
-    function repayUserDebt(bytes32 positionId, uint256 amount) external onlyPositionOwner(positionId) {
+    /// @notice Borrower repays debt directly (blocked while protected; use Tap3pHub.earlyRepay instead).
+    function repayUserDebt(bytes32 positionId, uint256 amount)
+        external
+        onlyPositionOwner(positionId)
+        whenNotEncumbered(positionId)
+    {
         if (amount == 0) revert InvalidAmount();
         _repayInternal(positionId, msg.sender, amount);
     }

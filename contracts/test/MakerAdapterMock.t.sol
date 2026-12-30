@@ -199,20 +199,20 @@ contract MakerAdapterMockTest is TestBase {
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.reclaimCdp(cdpId);
 
-        // Depositing extra collateral IS allowed while encumbered
+        // Depositing extra collateral IS allowed while encumbered (improves health)
         weth.approve(address(makerAdapter), 5e18);
         makerAdapter.depositCollateral(cdpId, 5e18);
 
-        // Repaying user debt directly IS allowed while encumbered
-        dai.approve(address(makerAdapter), 5_000e18);
+        // Repaying user debt directly IS blocked while encumbered (must use Tap3pHub.earlyRepay)
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.repayUserDebt(cdpId, 5_000e18);
         vm.stopPrank();
 
         ILendingAdapter.PositionState memory st = makerAdapter.getPositionState(positionId);
         logWad("Collateral after top-up while protected", st.collateralAmount, "WETH");
-        logWad("Debt after user repayment while protected", st.debtWad, "DAI");
+        logWad("Debt unchanged while protected", st.debtWad, "DAI");
         assertEq(st.collateralAmount, 35e18, "Collateral increased to 35 WETH while protected");
-        assertEq(st.debtWad, 35_000e18, "Debt reduced from 40k to 35k while protected");
+        assertEq(st.debtWad, 40_000e18, "Debt remains 40k while protected");
 
         // Settle at expiry -> unlock -> reclaim CDP ownership back to borrower
         vm.warp(block.timestamp + 7 days);
@@ -337,15 +337,37 @@ contract MakerAdapterMockTest is TestBase {
         dai.approve(address(hub), feeAmount);
         hub.activateInstantProtection(address(makerAdapter), positionId, address(pool), coverage, 14);
 
-        // 1. Blocked via MakerAdapter while encumbered
+        // 1. Blocked via MakerAdapter while encumbered (borrow, repay, withdraw, reclaim, execute)
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.borrowUserDai(cdpId, 1_000e18);
+
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.repayUserDebt(cdpId, 1_000e18);
 
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.withdrawCollateral(cdpId, 1e18);
 
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.reclaimCdp(cdpId);
+
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.execute(
+            positionId,
+            address(cdpManager),
+            0,
+            abi.encodeWithSignature("frob(uint256,int256,int256)", cdpId, int256(0), int256(1_000e18))
+        );
+
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.execute(
+            positionId,
+            address(cdpManager),
+            0,
+            abi.encodeWithSignature("frob(uint256,int256,int256)", cdpId, -int256(1e18), int256(0))
+        );
+
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.execute(positionId, address(jug), 0, abi.encodeWithSignature("drip(bytes32)", ETH_A));
 
         // 2. Blocked from calling hub-only MakerAdapter methods
         vm.expectRevert(MakerAdapter.OnlyHub.selector);
@@ -423,7 +445,9 @@ contract MakerAdapterMockTest is TestBase {
         bytes32 positionId = makerAdapter.importCdp(cdpId);
         vm.stopPrank();
 
-        assertEq(cdpManager.owns(cdpId), address(makerAdapter), "MakerAdapter owns transferred CDP");
+        address vault = makerAdapter.cdpVault(cdpId);
+        assertTrue(vault != address(0) && vault != address(makerAdapter), "Isolated MakerPositionVault deployed");
+        assertEq(cdpManager.owns(cdpId), vault, "Isolated vault owns transferred CDP");
         assertTrue(makerAdapter.verifyEncumbranceReady(positionId, address(hub)), "Transferred CDP ready");
 
         // 3. Activate protection -> immediately effective
@@ -480,5 +504,73 @@ contract MakerAdapterMockTest is TestBase {
         makerAdapter.reclaimCdp(cdpId);
         log("  Settled & reclaimed transferred CDP back to borrower", cdpManager.owns(cdpId));
         assertEq(cdpManager.owns(cdpId), borrower, "Borrower reclaimed CDP after settlement");
+    }
+
+    /// @notice Verifies each Maker CDP has its own isolated MakerPositionVault and supports generic `execute(...)`
+    ///         when protection is inactive, while blocking `execute(...)` when protected or violating custody.
+    function test_MakerAdapter_IsolatedVaultsAndGenericExecute() public {
+        log("[Maker IsolatedVault & execute] Opening 2 CDPs, verifying distinct isolated vaults & generic execute()");
+        (uint256 cdp1, bytes32 pos1) = _openEthCdp(20e18, 20_000e18);
+        (uint256 cdp2,) = _openEthCdp(10e18, 10_000e18);
+
+        address vault1 = makerAdapter.cdpVault(cdp1);
+        address vault2 = makerAdapter.cdpVault(cdp2);
+        assertTrue(vault1 != vault2, "Each CDP must have its own isolated vault");
+        assertEq(cdpManager.owns(cdp1), vault1, "Vault 1 owns CDP 1");
+        assertEq(cdpManager.owns(cdp2), vault2, "Vault 2 owns CDP 2");
+
+        // Direct call to vault.execute by borrower must revert (OnlyAdapter)
+        vm.prank(borrower);
+        vm.expectRevert();
+        (bool ok,) = vault1.call(
+            abi.encodeWithSignature(
+                "execute(address,uint256,bytes)", address(jug), 0, abi.encodeWithSignature("drip(bytes32)", ETH_A)
+            )
+        );
+        ok;
+
+        // When protection is INACTIVE: borrower can call arbitrary Maker operations via single execute() entrypoint
+        vm.startPrank(borrower);
+        // 1) Drip stability fee interest via execute()
+        makerAdapter.execute(pos1, address(jug), 0, abi.encodeWithSignature("drip(bytes32)", ETH_A));
+
+        // 2) Borrow 5,000 more DAI directly via cdpManager.frob + move + daiJoin.exit through execute()
+        uint256 daiBefore = dai.balanceOf(borrower);
+        makerAdapter.execute(
+            pos1,
+            address(cdpManager),
+            0,
+            abi.encodeWithSignature("frob(uint256,int256,int256)", cdp1, int256(0), int256(5_000e18))
+        );
+        makerAdapter.execute(
+            pos1,
+            address(cdpManager),
+            0,
+            abi.encodeWithSignature("move(uint256,address,uint256)", cdp1, vault1, 5_000e18 * RAY)
+        );
+        makerAdapter.execute(
+            pos1, address(daiJoin), 0, abi.encodeWithSignature("exit(address,uint256)", borrower, 5_000e18)
+        );
+        assertEq(dai.balanceOf(borrower) - daiBefore, 5_000e18, "Borrowed 5k DAI via generic execute()");
+
+        // 3) Custody-breaking calls via execute() MUST revert even when unprotected
+        vm.expectRevert(MakerAdapter.CustodyInvariantViolated.selector);
+        makerAdapter.execute(
+            pos1, address(cdpManager), 0, abi.encodeWithSignature("give(uint256,address)", cdp1, borrower)
+        );
+
+        vm.expectRevert(MakerAdapter.CustodyInvariantViolated.selector);
+        makerAdapter.execute(pos1, address(vat), 0, abi.encodeWithSignature("nope(address)", address(daiJoin)));
+
+        // 4) Activate protection -> execute() is now strictly blocked (PositionEncumbered)
+        uint256 coverage = 10_000e18;
+        (, , uint256 feeAmount,) = pool.quote(address(makerAdapter), pos1, coverage, 7);
+        dai.approve(address(hub), feeAmount);
+        hub.activateInstantProtection(address(makerAdapter), pos1, address(pool), coverage, 7);
+
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.execute(pos1, address(jug), 0, abi.encodeWithSignature("drip(bytes32)", ETH_A));
+        vm.stopPrank();
+        log("  Isolated vaults verified; execute() allowed when inactive, blocked on custody violation & when protected");
     }
 }

@@ -5,6 +5,7 @@ import {Tap3pHub} from "../src/Tap3pHub.sol";
 import {UnderwriterPool} from "../src/UnderwriterPool.sol";
 import {MakerAdapter} from "../src/adapters/MakerAdapter.sol";
 import {MorphoAdapter} from "../src/adapters/MorphoAdapter.sol";
+import {AaveAdapter} from "../src/adapters/AaveAdapter.sol";
 import {UniswapV3SwapAdapter} from "../src/adapters/UniswapV3SwapAdapter.sol";
 
 interface VmForkScript {
@@ -37,6 +38,9 @@ contract DeployMainnetFork {
     address internal constant SPOTTER = 0x65C79fcB50Ca1594B025960e539eD7A9a6D434A3;
     address internal constant JUG = 0x19c0976f590D67707E62397C87829d896Dc0f1F1;
     address internal constant MORPHO_BLUE = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
+    address internal constant AAVE_V3_POOL = 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2;
+    address internal constant AAVE_V3_ORACLE = 0x54586bE62E3c3580375aE3723C145253060Ca0C2;
+    address internal constant AAVE_V3_DATA_PROVIDER = 0x41393e5e337606dc3821075Af65AeE84D7688CBD;
     address internal constant UNISWAP_V3_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564;
 
     bytes32 internal constant ETH_A = bytes32("ETH-A");
@@ -52,6 +56,8 @@ contract DeployMainnetFork {
         );
         makerAdapter.setGemJoin(ETH_A, ETH_A_JOIN);
         MorphoAdapter morphoAdapter = new MorphoAdapter(address(hub), DEPLOYER, MORPHO_BLUE);
+        AaveAdapter aaveAdapter =
+            new AaveAdapter(address(hub), DEPLOYER, AAVE_V3_POOL, AAVE_V3_ORACLE, AAVE_V3_DATA_PROVIDER);
 
         UnderwriterPool corePool = new UnderwriterPool(
             address(hub),
@@ -90,11 +96,13 @@ contract DeployMainnetFork {
             })
         );
         alphaPool.setAllowedAdapter(address(morphoAdapter), true);
+        alphaPool.setAllowedAdapter(address(aaveAdapter), true);
         alphaPool.setAllowedCollateral(WSTETH, true);
         alphaPool.setAllowedCollateral(WETH, true);
 
         hub.setAdapter(address(makerAdapter), true);
         hub.setAdapter(address(morphoAdapter), true);
+        hub.setAdapter(address(aaveAdapter), true);
         hub.setPool(address(corePool), true);
         hub.setPool(address(alphaPool), true);
 
@@ -117,6 +125,7 @@ contract DeployMainnetFork {
             '    "spotter": "', vm.toString(SPOTTER), '",\n',
             '    "jug": "', vm.toString(JUG), '",\n',
             '    "morphoBlue": "', vm.toString(MORPHO_BLUE), '",\n',
+            '    "aaveV3Pool": "', vm.toString(AAVE_V3_POOL), '",\n',
             '    "uniswapV3Router": "', vm.toString(UNISWAP_V3_ROUTER), '"\n',
             "  },\n",
             '  "tap3pContracts": {\n',
@@ -124,6 +133,7 @@ contract DeployMainnetFork {
             '    "tap3pHub": "', vm.toString(address(hub)), '",\n',
             '    "makerAdapter": "', vm.toString(address(makerAdapter)), '",\n',
             '    "morphoAdapter": "', vm.toString(address(morphoAdapter)), '",\n',
+            '    "aaveAdapter": "', vm.toString(address(aaveAdapter)), '",\n',
             '    "daiPool": "', vm.toString(address(corePool)), '",\n',
             '    "usdcPool": "', vm.toString(address(alphaPool)), '"\n',
             "  }\n",

@@ -219,6 +219,25 @@ export const MAKER_ADAPTER_ABI = [
   },
   {
     type: 'function',
+    name: 'execute',
+    stateMutability: 'payable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'target', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'data', type: 'bytes' },
+    ],
+    outputs: [{ name: 'result', type: 'bytes' }],
+  },
+  {
+    type: 'function',
+    name: 'cdpVault',
+    stateMutability: 'view',
+    inputs: [{ name: 'cdpId', type: 'uint256' }],
+    outputs: [{ name: '', type: 'address' }],
+  },
+  {
+    type: 'function',
     name: 'getPositionState',
     stateMutability: 'view',
     inputs: [{ name: 'positionId', type: 'bytes32' }],
@@ -313,6 +332,25 @@ export const MORPHO_ADAPTER_ABI = [
   },
   {
     type: 'function',
+    name: 'execute',
+    stateMutability: 'payable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'target', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'data', type: 'bytes' },
+    ],
+    outputs: [{ name: 'result', type: 'bytes' }],
+  },
+  {
+    type: 'function',
+    name: 'cdpVault',
+    stateMutability: 'view',
+    inputs: [{ name: 'cdpId', type: 'uint256' }],
+    outputs: [{ name: '', type: 'address' }],
+  },
+  {
+    type: 'function',
     name: 'getPositionState',
     stateMutability: 'view',
     inputs: [{ name: 'positionId', type: 'bytes32' }],
@@ -323,6 +361,18 @@ export const MORPHO_ADAPTER_ABI = [
         components: POSITION_STATE_COMPONENTS,
       },
     ],
+  },
+  {
+    type: 'function',
+    name: 'execute',
+    stateMutability: 'payable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'target', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'data', type: 'bytes' },
+    ],
+    outputs: [{ name: 'result', type: 'bytes' }],
   },
   {
     type: 'function',
@@ -489,6 +539,94 @@ export const MORPHO_ORACLE_ABI = [
   {
     type: 'function',
     name: 'price',
+    stateMutability: 'view',
+    inputs: [],
+    outputs: [{ name: '', type: 'uint256' }],
+  },
+] as const;
+
+export const AAVE_ADAPTER_ABI = [
+  {
+    type: 'function',
+    name: 'openPosition',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'collateralToken', type: 'address' },
+      { name: 'stablecoin', type: 'address' },
+    ],
+    outputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'vault', type: 'address' },
+    ],
+  },
+  {
+    type: 'function',
+    name: 'supplyCollateral',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [],
+  },
+  {
+    type: 'function',
+    name: 'withdrawCollateral',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [],
+  },
+  {
+    type: 'function',
+    name: 'borrowUser',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [],
+  },
+  {
+    type: 'function',
+    name: 'repayUserDebt',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [],
+  },
+  {
+    type: 'function',
+    name: 'execute',
+    stateMutability: 'payable',
+    inputs: [
+      { name: 'positionId', type: 'bytes32' },
+      { name: 'target', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'data', type: 'bytes' },
+    ],
+    outputs: [{ name: 'result', type: 'bytes' }],
+  },
+  {
+    type: 'function',
+    name: 'getPositionState',
+    stateMutability: 'view',
+    inputs: [{ name: 'positionId', type: 'bytes32' }],
+    outputs: [
+      {
+        name: 'st',
+        type: 'tuple',
+        components: POSITION_STATE_COMPONENTS,
+      },
+    ],
+  },
+  {
+    type: 'function',
+    name: 'nextPositionNonce',
     stateMutability: 'view',
     inputs: [],
     outputs: [{ name: '', type: 'uint256' }],

@@ -20,13 +20,18 @@ import { OnChainWorkspace } from './components/OnChainWorkspace';
 import { LandingPage } from './components/LandingPage';
 import { Tap3pLogo } from './components/Tap3pLogo';
 import { WhitepaperView } from './components/WhitepaperView';
+import { AprSimulator } from './components/AprSimulator';
 
-type Tab = 'onchain' | 'borrower' | 'intents' | 'pools';
+const SHOW_LIVE_ONCHAIN = false;
+
+type Tab = 'onchain' | 'borrower' | 'apr' | 'intents' | 'pools';
 type FlowStep = 1 | 2 | 3;
 
 export function App() {
   const [view, setView] = useState<'landing' | 'app' | 'whitepaper'>('landing');
-  const [activeTab, setActiveTab] = useState<Tab>('onchain');
+  const [activeTab, setActiveTab] = useState<Tab>(
+    SHOW_LIVE_ONCHAIN ? 'onchain' : 'borrower'
+  );
   const [step, setStep] = useState<FlowStep>(1);
   const [currentDay, setCurrentDay] = useState<number>(0);
   const [prices, setPrices] =
@@ -545,8 +550,11 @@ export function App() {
 
           <nav className="flex items-center gap-1">
             {[
-              { id: 'onchain' as Tab, label: 'Live On-Chain' },
+              ...(SHOW_LIVE_ONCHAIN
+                ? [{ id: 'onchain' as Tab, label: 'Live On-Chain' }]
+                : []),
               { id: 'borrower' as Tab, label: 'Simulator' },
+              { id: 'apr' as Tab, label: 'APR Simulator' },
               {
                 id: 'intents' as Tab,
                 label: 'Intent Book',
@@ -597,7 +605,7 @@ export function App() {
 
       {/* Main Content */}
       <main className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
-        {activeTab === 'onchain' && (
+        {SHOW_LIVE_ONCHAIN && activeTab === 'onchain' && (
           <OnChainWorkspace
             onSwitchToSimulator={() => setActiveTab('borrower')}
           />
@@ -726,6 +734,8 @@ export function App() {
             )}
           </div>
         )}
+
+        {activeTab === 'apr' && <AprSimulator pools={pools} />}
 
         {activeTab === 'intents' && (
           <IntentMarketView

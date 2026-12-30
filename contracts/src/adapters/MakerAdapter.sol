@@ -5,9 +5,50 @@ import {ILendingAdapter} from "../interfaces/ILendingAdapter.sol";
 import {ICdpManager, IDaiJoin, IGemJoin, IJug, ISpotter, IVat} from "../interfaces/IMakerDSS.sol";
 import {WadMath} from "../libraries/WadMath.sol";
 
+/// @title MakerPositionVault
+/// @notice Minimal isolated custody contract that owns a single Maker/Sky CDP.
+///         Only its parent MakerAdapter can execute calls through it, guaranteeing per-position
+///         isolation and strict encumbrance while protection is active.
+contract MakerPositionVault {
+    address public immutable adapter;
+
+    error OnlyAdapter();
+
+    modifier onlyAdapter() {
+        if (msg.sender != adapter) revert OnlyAdapter();
+        _;
+    }
+
+    constructor(address vat, address daiJoin) {
+        adapter = msg.sender;
+        // Authorize DaiJoin to exit internal vat DAI held by this isolated vault
+        IVat(vat).hope(daiJoin);
+    }
+
+    receive() external payable {}
+
+    /// @notice Executes a call as this isolated CDP owner vault (callable exclusively by MakerAdapter).
+    function execute(address target, uint256 value, bytes calldata data)
+        external
+        payable
+        onlyAdapter
+        returns (bytes memory result)
+    {
+        (bool ok, bytes memory ret) = target.call{value: value}(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+        return ret;
+    }
+}
+
 /// @title MakerAdapter
 /// @notice Protocol adapter connecting Tap3pHub to Maker / Sky Multi-Collateral Dai (DSS) Vaults.
-///         Holds custody of borrower CDPs via CDPManager to enforce strict encumbrance while protected.
+///         Each CDP is owned by its own isolated MakerPositionVault contract. When protection is
+///         inactive, the borrower can perform arbitrary Maker operations via `execute(...)` provided
+///         custody invariants remain intact; when protection is active, encumbrance locks all mutations.
 contract MakerAdapter is ILendingAdapter {
     using WadMath for uint256;
 
@@ -31,13 +72,17 @@ contract MakerAdapter is ILendingAdapter {
     // cdpId => original borrower who controls the CDP when unencumbered
     mapping(uint256 => address) public cdpOwner;
 
+    // cdpId => isolated MakerPositionVault contract that owns the CDP in CdpManager
+    mapping(uint256 => address) public cdpVault;
+
     // cdpId => true while Tap3pHub has an active protection lock
     mapping(uint256 => bool) public encumbered;
 
     event GemJoinConfigured(bytes32 indexed ilk, address indexed gemJoin);
-    event CdpOpened(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk);
-    event CdpImported(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk);
+    event CdpOpened(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk, address vault);
+    event CdpImported(uint256 indexed cdpId, address indexed borrower, bytes32 indexed ilk, address vault);
     event CdpReclaimed(uint256 indexed cdpId, address indexed borrower);
+    event PositionExecuted(bytes32 indexed positionId, address indexed target, bytes4 selector);
     event EncumbranceChanged(uint256 indexed cdpId, bool encumbered);
 
     error OnlyOwner();
@@ -48,6 +93,8 @@ contract MakerAdapter is ILendingAdapter {
     error UnsupportedIlk();
     error InvalidStablecoin();
     error InvalidAmount();
+    error InvalidTarget();
+    error CustodyInvariantViolated();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
@@ -86,9 +133,6 @@ contract MakerAdapter is ILendingAdapter {
         spotter = ISpotter(_spotter);
         jug = IJug(_jug);
         dai = IDaiJoin(_daiJoin).dai();
-
-        // Authorize DaiJoin to move internal vat DAI from this adapter on exit
-        vat.hope(_daiJoin);
     }
 
     function setGemJoin(bytes32 ilk, address gemJoin) external onlyOwner {
@@ -97,19 +141,21 @@ contract MakerAdapter is ILendingAdapter {
     }
 
     // -------------------------------------------------------------------------
-    // Borrower Vault Lifecycle (Custodied by MakerAdapter)
+    // Borrower Vault Lifecycle (Each CDP owned by its own MakerPositionVault)
     // -------------------------------------------------------------------------
 
-    /// @notice Opens a new Maker CDP under MakerAdapter custody so it can be protected by tap3p.
+    /// @notice Opens a new Maker CDP owned by a fresh isolated MakerPositionVault.
     function openCdp(bytes32 ilk) external returns (uint256 cdpId, bytes32 positionId) {
         if (gemJoins[ilk] == address(0)) revert UnsupportedIlk();
-        cdpId = cdpManager.open(ilk, address(this));
+        address vault = address(new MakerPositionVault(address(vat), address(daiJoin)));
+        cdpId = cdpManager.open(ilk, vault);
         cdpOwner[cdpId] = msg.sender;
+        cdpVault[cdpId] = vault;
         positionId = bytes32(cdpId);
-        emit CdpOpened(cdpId, msg.sender, ilk);
+        emit CdpOpened(cdpId, msg.sender, ilk, vault);
     }
 
-    /// @notice Transfers custody of an existing Maker CDP into MakerAdapter so it can be protected by tap3p.
+    /// @notice Transfers custody of an existing Maker CDP into a fresh isolated MakerPositionVault.
     /// @dev Caller must be the current CDP owner in CdpManager and have called
     ///      `cdpManager.cdpAllow(cdpId, address(makerAdapter), 1)` beforehand.
     function importCdp(uint256 cdpId) external returns (bytes32 positionId) {
@@ -117,17 +163,50 @@ contract MakerAdapter is ILendingAdapter {
         bytes32 ilk = cdpManager.ilks(cdpId);
         if (gemJoins[ilk] == address(0)) revert UnsupportedIlk();
 
-        cdpManager.give(cdpId, address(this));
+        address vault = address(new MakerPositionVault(address(vat), address(daiJoin)));
+        cdpManager.give(cdpId, vault);
         cdpOwner[cdpId] = msg.sender;
+        cdpVault[cdpId] = vault;
         positionId = bytes32(cdpId);
-        emit CdpImported(cdpId, msg.sender, ilk);
+        emit CdpImported(cdpId, msg.sender, ilk, vault);
     }
 
     /// @notice Returns CDP ownership back to the borrower once no protection is active.
     function reclaimCdp(uint256 cdpId) external onlyCdpOwner(cdpId) whenNotEncumbered(cdpId) {
+        address vault = cdpVault[cdpId];
         cdpOwner[cdpId] = address(0);
-        cdpManager.give(cdpId, msg.sender);
+        cdpVault[cdpId] = address(0);
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.give, (cdpId, msg.sender))
+        );
         emit CdpReclaimed(cdpId, msg.sender);
+    }
+
+    /// @notice Single generic entrypoint allowing the borrower to execute arbitrary protocol calls
+    ///         (borrow, repay, drip/pay interest, manage collateral, etc.) directly from their
+    ///         isolated MakerPositionVault whenever protection is INACTIVE.
+    /// @dev Enforces caller ownership, inactive protection, non-self target, and post-call custody
+    ///      invariants (vault must retain CDP ownership and DaiJoin authorization).
+    function execute(bytes32 positionId, address target, uint256 value, bytes calldata data)
+        external
+        payable
+        onlyCdpOwner(uint256(positionId))
+        whenNotEncumbered(uint256(positionId))
+        returns (bytes memory result)
+    {
+        if (target == address(0) || target == address(this)) revert InvalidTarget();
+        uint256 cdpId = uint256(positionId);
+        address vault = cdpVault[cdpId];
+
+        result = MakerPositionVault(payable(vault)).execute{value: msg.value}(target, value, data);
+
+        // Post-call custody invariants: borrower cannot sneakily give away CDP or revoke DaiJoin
+        if (cdpManager.owns(cdpId) != vault || vat.can(vault, address(daiJoin)) != 1) {
+            revert CustodyInvariantViolated();
+        }
+
+        bytes4 selector = data.length >= 4 ? bytes4(data[:4]) : bytes4(0);
+        emit PositionExecuted(positionId, target, selector);
     }
 
     /// @notice Borrower deposits collateral into their CDP (allowed even while protected).
@@ -142,7 +221,9 @@ contract MakerAdapter is ILendingAdapter {
         WadMath.safeApprove(gem, gemJoin, amount);
         IGemJoin(gemJoin).join(cdpManager.urns(cdpId), amount);
 
-        cdpManager.frob(cdpId, int256(amount), 0);
+        MakerPositionVault(payable(cdpVault[cdpId])).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, int256(amount), 0))
+        );
     }
 
     /// @notice Borrower withdraws collateral (strictly blocked while protected by tap3p).
@@ -156,9 +237,16 @@ contract MakerAdapter is ILendingAdapter {
         address gemJoin = gemJoins[ilk];
         if (gemJoin == address(0)) revert UnsupportedIlk();
 
-        cdpManager.frob(cdpId, -int256(amount), 0);
-        cdpManager.flux(cdpId, address(this), amount);
-        IGemJoin(gemJoin).exit(msg.sender, amount);
+        address vault = cdpVault[cdpId];
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, -int256(amount), 0))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.flux, (cdpId, vault, amount))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            gemJoin, 0, abi.encodeCall(IGemJoin.exit, (msg.sender, amount))
+        );
     }
 
     /// @notice Borrower draws DAI debt (strictly blocked while protected by tap3p).
@@ -167,14 +255,21 @@ contract MakerAdapter is ILendingAdapter {
         bytes32 ilk = cdpManager.ilks(cdpId);
         uint256 rate = jug.drip(ilk);
 
+        address vault = cdpVault[cdpId];
         uint256 dart = (amount * RAY + rate - 1) / rate;
-        cdpManager.frob(cdpId, 0, int256(dart));
-        cdpManager.move(cdpId, address(this), amount * RAY);
-        daiJoin.exit(msg.sender, amount);
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, 0, int256(dart)))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.move, (cdpId, vault, amount * RAY))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(daiJoin), 0, abi.encodeCall(IDaiJoin.exit, (msg.sender, amount))
+        );
     }
 
-    /// @notice Borrower repays DAI debt directly (allowed even while protected).
-    function repayUserDebt(uint256 cdpId, uint256 amount) external onlyCdpOwner(cdpId) {
+    /// @notice Borrower repays DAI debt directly (blocked while protected; use Tap3pHub.earlyRepay instead).
+    function repayUserDebt(uint256 cdpId, uint256 amount) external onlyCdpOwner(cdpId) whenNotEncumbered(cdpId) {
         if (amount == 0) revert InvalidAmount();
         _repayInternal(cdpId, msg.sender, amount);
     }
@@ -189,7 +284,8 @@ contract MakerAdapter is ILendingAdapter {
 
     function verifyEncumbranceReady(bytes32 positionId, address _hub) external view override returns (bool) {
         uint256 cdpId = uint256(positionId);
-        return _hub == hub && cdpManager.owns(cdpId) == address(this) && cdpOwner[cdpId] != address(0);
+        address vault = cdpVault[cdpId];
+        return _hub == hub && vault != address(0) && cdpManager.owns(cdpId) == vault && cdpOwner[cdpId] != address(0);
     }
 
     function setEncumbered(bytes32 positionId, bool _encumbered) external override onlyHub {
@@ -208,10 +304,7 @@ contract MakerAdapter is ILendingAdapter {
         (, uint256 rate, uint256 spot,,) = vat.ilks(ilk);
         (, uint256 mat) = spotter.ilks(ilk);
 
-        // In Maker DSS:
-        //   spot [ray] = oraclePrice [wad] * 1e9 / (mat [ray] / 1e27) => ink * spot / RAY = collateralValue * LLTV
-        //   lltvWad    = RAY * WAD / mat
-        uint256 collateralWeightedWad = (ink * spot) / RAY; // V_c * LLTV
+        uint256 collateralWeightedWad = (ink * spot) / RAY;
         uint256 lltvWad = mat > 0 ? (RAY * WAD) / mat : 0;
         uint256 collateralValueWad = mat > 0 ? (collateralWeightedWad * mat) / RAY : 0;
         uint256 debtWad = (art * rate) / RAY;
@@ -257,10 +350,17 @@ contract MakerAdapter is ILendingAdapter {
         borrowed = amount > st.maxSafeBorrowWad ? st.maxSafeBorrowWad : amount;
         if (borrowed == 0) return 0;
 
+        address vault = cdpVault[cdpId];
         uint256 dart = (borrowed * RAY + rate - 1) / rate;
-        cdpManager.frob(cdpId, 0, int256(dart));
-        cdpManager.move(cdpId, address(this), borrowed * RAY);
-        daiJoin.exit(recipient, borrowed);
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, 0, int256(dart)))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.move, (cdpId, vault, borrowed * RAY))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(daiJoin), 0, abi.encodeCall(IDaiJoin.exit, (recipient, borrowed))
+        );
     }
 
     function seizeCollateral(bytes32 positionId, uint256 maxCollateralAmount, address recipient)
@@ -281,11 +381,9 @@ contract MakerAdapter is ILendingAdapter {
 
         if (ink == 0) return (collateralToken, 0);
 
-        // Compute max collateral that can be freed without making remaining Maker debt unsafe
         uint256 minInkRequired = 0;
         if (art > 0 && spot > 0) {
             uint256 debtRad = art * rate;
-            // Require ink * spot >= debtRad * HF_SAFE_WAD / WAD
             minInkRequired = ((debtRad * HF_SAFE_WAD) / WAD + spot - 1) / spot;
         }
 
@@ -295,9 +393,16 @@ contract MakerAdapter is ILendingAdapter {
         seized = maxCollateralAmount < freeableInk ? maxCollateralAmount : freeableInk;
         if (seized == 0) return (collateralToken, 0);
 
-        cdpManager.frob(cdpId, -int256(seized), 0);
-        cdpManager.flux(cdpId, address(this), seized);
-        IGemJoin(gemJoin).exit(recipient, seized);
+        address vault = cdpVault[cdpId];
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, -int256(seized), 0))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.flux, (cdpId, vault, seized))
+        );
+        MakerPositionVault(payable(vault)).execute(
+            gemJoin, 0, abi.encodeCall(IGemJoin.exit, (recipient, seized))
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -320,6 +425,8 @@ contract MakerAdapter is ILendingAdapter {
 
         uint256 dart = (repaid * RAY) / rate;
         if (dart > art) dart = art;
-        cdpManager.frob(cdpId, 0, -int256(dart));
+        MakerPositionVault(payable(cdpVault[cdpId])).execute(
+            address(cdpManager), 0, abi.encodeCall(ICdpManager.frob, (cdpId, 0, -int256(dart)))
+        );
     }
 }

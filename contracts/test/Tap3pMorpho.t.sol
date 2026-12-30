@@ -356,4 +356,126 @@ contract Tap3pMorphoTest is TestBase {
         logWad("Bounded maxSafeBorrowWad", st.maxSafeBorrowWad, "DAI");
         assertEq(st.maxSafeBorrowWad, 10_000e18, "maxSafeBorrowWad must be capped by available Morpho liquidity");
     }
+
+    /// @notice Verifies generic `execute(...)` on isolated MorphoPositionVault when protection is inactive,
+    ///         custody invariant enforcement, and strict revert when protection is active.
+    function test_Morpho_IsolatedVaultAndGenericExecute() public {
+        log("[Morpho execute()] Testing borrow/accrueInterest via execute() when inactive, and blocking when active");
+        (bytes32 pos1, address vault1) = _openMorphoPosition();
+        vm.prank(borrower);
+        (, address vault2) = morphoAdapter.openPosition(market);
+        assertTrue(vault1 != vault2, "Each Morpho position has its own isolated vault");
+
+        vm.startPrank(borrower);
+        // 1) Accrue interest via generic execute()
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature("accrueInterest((address,address,address,address,uint256))", market)
+        );
+
+        // 2) Borrow 5,000 more DAI directly on Morpho via generic execute()
+        uint256 daiBefore = dai.balanceOf(borrower);
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature(
+                "borrow((address,address,address,address,uint256),uint256,uint256,address,address)",
+                market,
+                5_000e18,
+                0,
+                vault1,
+                borrower
+            )
+        );
+        assertEq(dai.balanceOf(borrower) - daiBefore, 5_000e18, "Borrowed 5k DAI via MorphoAdapter.execute()");
+
+        // 3) Revoking MorphoAdapter authorization via execute() MUST revert (CustodyInvariantViolated)
+        vm.expectRevert(MorphoAdapter.CustodyInvariantViolated.selector);
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature("setAuthorization(address,bool)", address(morphoAdapter), false)
+        );
+
+        // 4) Activate protection -> ALL mutating operations & execute() are strictly blocked (PositionEncumbered)
+        uint256 coverage = 30_000e18;
+        (, , uint256 feeAmount,) = pool.quote(address(morphoAdapter), pos1, coverage, 7);
+        dai.approve(address(hub), feeAmount);
+        hub.activateInstantProtection(address(morphoAdapter), pos1, address(pool), coverage, 7);
+
+        // Borrow blocked
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.borrowUser(pos1, 1_000e18);
+
+        // Repay blocked (must use Tap3pHub.earlyRepay)
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.repayUserDebt(pos1, 1_000e18);
+
+        // Withdraw collateral blocked
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.withdrawCollateral(pos1, 1e18);
+
+        // Generic execute() blocked for borrow, repay, withdraw, and accrueInterest
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature(
+                "borrow((address,address,address,address,uint256),uint256,uint256,address,address)",
+                market,
+                1_000e18,
+                0,
+                vault1,
+                borrower
+            )
+        );
+
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature(
+                "withdrawCollateral((address,address,address,address,uint256),uint256,address,address)",
+                market,
+                1e18,
+                vault1,
+                borrower
+            )
+        );
+
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.execute(
+            pos1,
+            address(morpho),
+            0,
+            abi.encodeWithSignature("accrueInterest((address,address,address,address,uint256))", market)
+        );
+
+        // Direct call to MorphoPositionVault.execute by borrower blocked (OnlyAdapter)
+        vm.expectRevert();
+        (bool ok,) = vault1.call(
+            abi.encodeWithSignature(
+                "execute(address,uint256,bytes)",
+                address(morpho),
+                0,
+                abi.encodeWithSignature("accrueInterest((address,address,address,address,uint256))", market)
+            )
+        );
+        ok;
+
+        // Direct call on Morpho Blue blocked (Morpho/unauthorized)
+        vm.expectRevert();
+        morpho.borrow(market, 1_000e18, 0, vault1, borrower);
+
+        vm.expectRevert();
+        morpho.withdrawCollateral(market, 1e18, vault1, borrower);
+        vm.stopPrank();
+        log("  Morpho isolated vaults & all active-protection guards verified cleanly");
+    }
 }

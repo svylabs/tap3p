@@ -6,11 +6,13 @@ import {Tap3pHub} from "../../src/Tap3pHub.sol";
 import {UnderwriterPool} from "../../src/UnderwriterPool.sol";
 import {MakerAdapter} from "../../src/adapters/MakerAdapter.sol";
 import {MorphoAdapter} from "../../src/adapters/MorphoAdapter.sol";
+import {AaveAdapter} from "../../src/adapters/AaveAdapter.sol";
 import {UniswapV3SwapAdapter} from "../../src/adapters/UniswapV3SwapAdapter.sol";
 import {IERC20} from "../../src/interfaces/IERC20.sol";
 import {ILendingAdapter} from "../../src/interfaces/ILendingAdapter.sol";
 import {ICdpManager, IDaiJoin, IGemJoin, IVat} from "../../src/interfaces/IMakerDSS.sol";
 import {IMorpho, MarketParams} from "../../src/interfaces/IMorpho.sol";
+import {IAaveV3Pool} from "../../src/interfaces/IAaveV3.sol";
 
 interface IWETH is IERC20 {
     function deposit() external payable;
@@ -54,6 +56,11 @@ contract MainnetForkTest is TestBase {
     bytes32 constant MORPHO_WSTETH_USDC_ID =
         0xb323495f7e4148be5643a4ea4a8221eef163e4bccfdedc2a6f4696baacbc86cc;
 
+    // Aave v3 Mainnet
+    address constant AAVE_V3_POOL = 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2;
+    address constant AAVE_V3_ORACLE = 0x54586bE62E3c3580375aE3723C145253060Ca0C2;
+    address constant AAVE_V3_DATA_PROVIDER = 0x41393e5e337606dc3821075Af65AeE84D7688CBD;
+
     // Uniswap v3 SwapRouter
     address constant UNISWAP_V3_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564;
 
@@ -70,6 +77,7 @@ contract MainnetForkTest is TestBase {
     Tap3pHub hub;
     MakerAdapter makerAdapter;
     MorphoAdapter morphoAdapter;
+    AaveAdapter aaveAdapter;
     UniswapV3SwapAdapter swapAdapter;
     UnderwriterPool daiPool;
     UnderwriterPool usdcPool;
@@ -83,6 +91,7 @@ contract MainnetForkTest is TestBase {
         makerAdapter.setGemJoin(ETH_A, ETH_A_JOIN);
 
         morphoAdapter = new MorphoAdapter(address(hub), owner, MORPHO_BLUE);
+        aaveAdapter = new AaveAdapter(address(hub), owner, AAVE_V3_POOL, AAVE_V3_ORACLE, AAVE_V3_DATA_PROVIDER);
 
         // 18-decimal DAI UnderwriterPool (for Maker ETH-A)
         daiPool = new UnderwriterPool(
@@ -122,10 +131,13 @@ contract MainnetForkTest is TestBase {
             })
         );
         usdcPool.setAllowedAdapter(address(morphoAdapter), true);
+        usdcPool.setAllowedAdapter(address(aaveAdapter), true);
         usdcPool.setAllowedCollateral(WSTETH, true);
+        usdcPool.setAllowedCollateral(WETH, true);
 
         hub.setAdapter(address(makerAdapter), true);
         hub.setAdapter(address(morphoAdapter), true);
+        hub.setAdapter(address(aaveAdapter), true);
         hub.setPool(address(daiPool), true);
         hub.setPool(address(usdcPool), true);
         vm.stopPrank();
@@ -187,14 +199,18 @@ contract MainnetForkTest is TestBase {
             address(makerAdapter), positionId, address(daiPool), coverage, 14
         );
 
-        // Verify original owner is blocked on MakerAdapter, DssCdpManager, and Vat
+        // Verify original owner is blocked on MakerAdapter (borrow, repay, withdraw, reclaim, execute), DssCdpManager, and Vat
         address urn = ICdpManager(CDP_MANAGER).urns(cdpId);
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.borrowUserDai(cdpId, 1_000e18);
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.repayUserDebt(cdpId, 1_000e18);
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.withdrawCollateral(cdpId, 1e18);
         vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
         makerAdapter.reclaimCdp(cdpId);
+        vm.expectRevert(MakerAdapter.PositionEncumbered.selector);
+        makerAdapter.execute(positionId, JUG, 0, abi.encodeWithSignature("drip(bytes32)", ETH_A));
         vm.expectRevert();
         ICdpManager(CDP_MANAGER).frob(cdpId, 0, int256(1_000e18));
         vm.expectRevert();
@@ -246,7 +262,11 @@ contract MainnetForkTest is TestBase {
         bytes32 positionId = makerAdapter.importCdp(cdpId);
         vm.stopPrank();
 
-        assertEq(ICdpManager(CDP_MANAGER).owns(cdpId), address(makerAdapter), "MakerAdapter owns real CDP");
+        assertEq(
+            ICdpManager(CDP_MANAGER).owns(cdpId),
+            makerAdapter.cdpVault(cdpId),
+            "Isolated MakerPositionVault owns real CDP"
+        );
 
         // Activate protection
         uint256 coverage = 30_000e18;
@@ -346,11 +366,20 @@ contract MainnetForkTest is TestBase {
             address(morphoAdapter), positionId, address(usdcPool), coverage, 14
         );
 
-        // Verify original owner is blocked on MorphoAdapter AND directly on real Mainnet Morpho Blue
+        // Verify original owner is blocked on MorphoAdapter (borrow, repay, withdraw, execute) AND directly on real Mainnet Morpho Blue
         vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
         morphoAdapter.borrowUser(positionId, 1_000 * USDC_UNIT);
         vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.repayUserDebt(positionId, 1_000 * USDC_UNIT);
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
         morphoAdapter.withdrawCollateral(positionId, 1e18);
+        vm.expectRevert(MorphoAdapter.PositionEncumbered.selector);
+        morphoAdapter.execute(
+            positionId,
+            MORPHO_BLUE,
+            0,
+            abi.encodeWithSignature("accrueInterest((address,address,address,address,uint256))", mp)
+        );
         vm.expectRevert();
         IMorpho(MORPHO_BLUE).borrow(mp, 1_000 * USDC_UNIT, 0, vault, borrower);
         vm.expectRevert();
@@ -427,6 +456,70 @@ contract MainnetForkTest is TestBase {
         ILendingAdapter.PositionState memory stEnd = morphoAdapter.getPositionState(positionId);
         log("  Settled migrated position debt (USDC 6-dec)", stEnd.debtWad);
         assertTrue(!stEnd.isEncumbered, "Unlocked after settlement");
+        assertEq(usdcPool.realizedLoss(), 0, "Zero bad debt");
+    }
+
+    /// @notice Real Mainnet Aave v3 (WETH / USDC): open NEW isolated loan -> protect -> guard checks -> Stage 1 re-borrow.
+    function test_MainnetFork_AaveV3_WethUsdc_NewLoan_InstantProtection_Stage1Reborrow() public {
+        log("[MainnetFork Aave v3 Stage1] Opening NEW isolated Aave v3 loan: 80 WETH / 65,000 USDC");
+        vm.startPrank(borrower);
+        (bytes32 positionId, address vault) = aaveAdapter.openPosition(WETH, USDC);
+        IERC20(WETH).approve(address(aaveAdapter), 80e18);
+        aaveAdapter.supplyCollateral(positionId, 80e18);
+        aaveAdapter.borrowUser(positionId, 65_000 * USDC_UNIT);
+        vm.stopPrank();
+
+        ILendingAdapter.PositionState memory stInit = aaveAdapter.getPositionState(positionId);
+        log("  Real Mainnet Aave v3 WETH collateral value (USDC 6-dec)", stInit.collateralValueWad);
+        log("  Initial debt (USDC 6-dec)", stInit.debtWad);
+
+        uint256 coverage = 30_000 * USDC_UNIT;
+        (bool eligible,, uint256 feeAmount,) = usdcPool.quote(address(aaveAdapter), positionId, coverage, 14);
+        log("  Quoted 14d USDC fee (6-dec)", feeAmount);
+        assertTrue(eligible, "Aave v3 WETH/USDC quote should be eligible");
+
+        vm.startPrank(borrower);
+        IERC20(USDC).approve(address(hub), feeAmount);
+        uint256 protId = hub.activateInstantProtection(
+            address(aaveAdapter), positionId, address(usdcPool), coverage, 14
+        );
+
+        // Verify ALL active-protection guards on AaveAdapter & real Mainnet Aave v3 Pool
+        vm.expectRevert(AaveAdapter.PositionEncumbered.selector);
+        aaveAdapter.borrowUser(positionId, 1_000 * USDC_UNIT);
+        vm.expectRevert(AaveAdapter.PositionEncumbered.selector);
+        aaveAdapter.repayUserDebt(positionId, 1_000 * USDC_UNIT);
+        vm.expectRevert(AaveAdapter.PositionEncumbered.selector);
+        aaveAdapter.withdrawCollateral(positionId, 1e18);
+        vm.expectRevert(AaveAdapter.PositionEncumbered.selector);
+        aaveAdapter.execute(
+            positionId,
+            AAVE_V3_POOL,
+            0,
+            abi.encodeWithSignature("borrow(address,uint256,uint256,uint16,address)", USDC, 1_000 * USDC_UNIT, 2, 0, vault)
+        );
+        vm.expectRevert();
+        IAaveV3Pool(AAVE_V3_POOL).borrow(USDC, 1_000 * USDC_UNIT, 2, 0, vault);
+        vm.stopPrank();
+
+        ILendingAdapter.PositionState memory stMid = aaveAdapter.getPositionState(positionId);
+        log("  Protected debt on real Aave v3 (USDC 6-dec)", stMid.debtWad);
+        assertApproxEqRel(stMid.debtWad, 35_000 * USDC_UNIT, 0.001e18, "Debt reduced to ~35k USDC");
+
+        // Warp 14 days (real Aave v3 variable interest accrues) & settle Stage 1 re-borrow
+        vm.warp(block.timestamp + 14 days);
+        uint256 poolBalBefore = IERC20(USDC).balanceOf(address(usdcPool));
+        vm.prank(keeper);
+        hub.settle(protId, 0);
+
+        ILendingAdapter.PositionState memory stAfter = aaveAdapter.getPositionState(positionId);
+        logWad("Post-settlement collateral (incl. aWETH yield)", stAfter.collateralAmount, "WETH");
+        log("  Post-settlement debt (USDC 6-dec, incl. 14d Aave interest)", stAfter.debtWad);
+        log("  Pool USDC recovered (6-dec)", IERC20(USDC).balanceOf(address(usdcPool)) - poolBalBefore);
+
+        assertTrue(stAfter.collateralAmount >= 80e18, "Zero WETH sold (aWETH accrued supply yield)");
+        assertTrue(!stAfter.isEncumbered, "Encumbrance released");
+        assertEq(IERC20(USDC).balanceOf(address(usdcPool)) - poolBalBefore, coverage, "100% USDC principal recovered");
         assertEq(usdcPool.realizedLoss(), 0, "Zero bad debt");
     }
 }

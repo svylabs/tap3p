@@ -231,6 +231,245 @@ export function computePoolCurveFeeRate(
   );
 }
 
+export interface FeeYieldSimulationInput {
+  model: 'instant' | 'fok';
+  coverageUsd: number;
+  durationDays: number;
+  borrowApr: number;
+  liquidationPenalty: number;
+  initialLtv: number;
+  // Instant pool pricing parameters
+  baseDailyFeeRate: number;
+  timeFactor: number;
+  riskSpreadMultiplier: number;
+  // FOK pricing parameter
+  fokFeeRate: number;
+  // Underwriter / LP portfolio parameters
+  underwriterCapitalUsd: number;
+  utilizationRate: number; // 0..1
+  expectedAnnualBadDebtRate: number; // 0..1 applied to deployed capital
+  baselineYieldApr: number; // e.g. 0.045 (4.5% sUSDS / T-bill benchmark)
+  idleCapitalEarnsBaseline: boolean; // whether undeployed pool capital earns baseline yield
+}
+
+export interface FeeYieldSimulationResult {
+  durationDays: number;
+  // Fee rate breakdown
+  totalFeeRate: number;
+  baseLinearFeeRate: number;
+  ltvSpreadFeeRate: number;
+  exponentialTimeFeeRate: number;
+  effectiveDailyRate: number;
+  impliedDeployedApr: number;
+  // Borrower perspective
+  grossFeeUsd: number;
+  baseLinearFeeUsd: number;
+  ltvSpreadFeeUsd: number;
+  exponentialTimeFeeUsd: number;
+  interestSavedUsd: number;
+  netBorrowerCostUsd: number;
+  netBorrowerCostRate: number;
+  netBorrowerEffectiveApr: number;
+  estimatedLiqPenaltyAvoidedUsd: number;
+  feeToLiqPenaltyRatio: number;
+  // Underwriter perspective (single position)
+  singleDealFeeUsd: number;
+  singleDealAnnualizedApr: number;
+  cyclesPerYear: number;
+  // Underwriter perspective (annualized portfolio / LP vault)
+  deployedCapitalUsd: number;
+  idleCapitalUsd: number;
+  annualGrossFeeRevenueUsd: number;
+  annualIdleYieldUsd: number;
+  annualExpectedLossUsd: number;
+  annualNetEarningsUsd: number;
+  netPortfolioApr: number;
+  spreadOverBaselineApr: number;
+  earnings30dUsd: number;
+  earnings90dUsd: number;
+  earnings180dUsd: number;
+  earnings365dUsd: number;
+}
+
+export function simulateFeeAndYield(
+  input: FeeYieldSimulationInput
+): FeeYieldSimulationResult {
+  const safeDays = Math.max(1, Math.round(input.durationDays));
+  const coverage = Math.max(0, input.coverageUsd);
+  const capital = Math.max(0, input.underwriterCapitalUsd);
+  const util = Math.min(1, Math.max(0, input.utilizationRate));
+
+  let baseLinearFeeRate = 0;
+  let ltvSpreadFeeRate = 0;
+  let exponentialTimeFeeRate = 0;
+  let totalFeeRate = 0;
+
+  if (input.model === 'instant') {
+    const ltvExcess = Math.max(0, input.initialLtv - 0.5);
+    const ltvDailySpread = ltvExcess * input.riskSpreadMultiplier;
+    const dailyBaseWithRisk = input.baseDailyFeeRate + ltvDailySpread;
+
+    baseLinearFeeRate = input.baseDailyFeeRate * safeDays;
+    ltvSpreadFeeRate = ltvDailySpread * safeDays;
+    const linearCombined = dailyBaseWithRisk * safeDays;
+
+    totalFeeRate =
+      input.timeFactor > 0
+        ? dailyBaseWithRisk *
+          ((Math.pow(1 + input.timeFactor, safeDays) - 1) / input.timeFactor)
+        : linearCombined;
+    exponentialTimeFeeRate = Math.max(0, totalFeeRate - linearCombined);
+  } else {
+    totalFeeRate = Math.max(0, input.fokFeeRate);
+    baseLinearFeeRate = totalFeeRate;
+    ltvSpreadFeeRate = 0;
+    exponentialTimeFeeRate = 0;
+  }
+
+  const effectiveDailyRate = totalFeeRate / safeDays;
+  const impliedDeployedApr = effectiveDailyRate * 365;
+
+  // Borrower metrics
+  const grossFeeUsd = coverage * totalFeeRate;
+  const baseLinearFeeUsd = coverage * baseLinearFeeRate;
+  const ltvSpreadFeeUsd = coverage * ltvSpreadFeeRate;
+  const exponentialTimeFeeUsd = coverage * exponentialTimeFeeRate;
+
+  const interestSavedUsd = coverage * input.borrowApr * (safeDays / 365);
+  const netBorrowerCostUsd = grossFeeUsd - interestSavedUsd;
+  const netBorrowerCostRate = coverage > 0 ? netBorrowerCostUsd / coverage : 0;
+  const netBorrowerEffectiveApr = (netBorrowerCostRate / safeDays) * 365;
+
+  // Compare protection fee to liquidation penalty on the protected debt slice
+  const estimatedLiqPenaltyAvoidedUsd = coverage * input.liquidationPenalty;
+  const feeToLiqPenaltyRatio =
+    estimatedLiqPenaltyAvoidedUsd > 0
+      ? grossFeeUsd / estimatedLiqPenaltyAvoidedUsd
+      : 0;
+
+  // Underwriter metrics
+  const singleDealFeeUsd = grossFeeUsd;
+  const singleDealAnnualizedApr = impliedDeployedApr;
+  const cyclesPerYear = 365 / safeDays;
+
+  const deployedCapitalUsd = capital * util;
+  const idleCapitalUsd = Math.max(0, capital - deployedCapitalUsd);
+
+  const annualGrossFeeRevenueUsd = deployedCapitalUsd * impliedDeployedApr;
+  const annualIdleYieldUsd = input.idleCapitalEarnsBaseline
+    ? idleCapitalUsd * input.baselineYieldApr
+    : 0;
+  const annualExpectedLossUsd =
+    deployedCapitalUsd * Math.max(0, input.expectedAnnualBadDebtRate);
+
+  const annualNetEarningsUsd =
+    annualGrossFeeRevenueUsd + annualIdleYieldUsd - annualExpectedLossUsd;
+  const netPortfolioApr = capital > 0 ? annualNetEarningsUsd / capital : 0;
+  const spreadOverBaselineApr = netPortfolioApr - input.baselineYieldApr;
+
+  return {
+    durationDays: safeDays,
+    totalFeeRate,
+    baseLinearFeeRate,
+    ltvSpreadFeeRate,
+    exponentialTimeFeeRate,
+    effectiveDailyRate,
+    impliedDeployedApr,
+    grossFeeUsd,
+    baseLinearFeeUsd,
+    ltvSpreadFeeUsd,
+    exponentialTimeFeeUsd,
+    interestSavedUsd,
+    netBorrowerCostUsd,
+    netBorrowerCostRate,
+    netBorrowerEffectiveApr,
+    estimatedLiqPenaltyAvoidedUsd,
+    feeToLiqPenaltyRatio,
+    singleDealFeeUsd,
+    singleDealAnnualizedApr,
+    cyclesPerYear,
+    deployedCapitalUsd,
+    idleCapitalUsd,
+    annualGrossFeeRevenueUsd,
+    annualIdleYieldUsd,
+    annualExpectedLossUsd,
+    annualNetEarningsUsd,
+    netPortfolioApr,
+    spreadOverBaselineApr,
+    earnings30dUsd: annualNetEarningsUsd * (30 / 365),
+    earnings90dUsd: annualNetEarningsUsd * (90 / 365),
+    earnings180dUsd: annualNetEarningsUsd * (180 / 365),
+    earnings365dUsd: annualNetEarningsUsd,
+  };
+}
+
+export interface TargetUnderwriterAprResult {
+  targetPortfolioApr: number;
+  gapApr: number; // current netPortfolioApr - targetPortfolioApr
+  meetsTarget: boolean;
+  requiredDeployedApr: number;
+  requiredTotalFeeRate: number;
+  requiredGrossFeeUsd: number;
+  requiredBaseDailyFeeRate: number; // for Instant Pool mode
+  requiredUtilization: number | null; // null if unreachable at current fee
+}
+
+export function solveForTargetUnderwriterApr(
+  input: FeeYieldSimulationInput,
+  currentResult: FeeYieldSimulationResult,
+  targetPortfolioApr: number
+): TargetUnderwriterAprResult {
+  const safeDays = Math.max(1, Math.round(input.durationDays));
+  const util = Math.min(1, Math.max(0.01, input.utilizationRate));
+  const idleRate = input.idleCapitalEarnsBaseline ? input.baselineYieldApr : 0;
+  const badDebt = Math.max(0, input.expectedAnnualBadDebtRate);
+
+  const requiredDeployedApr = Math.max(
+    0,
+    (targetPortfolioApr - (1 - util) * idleRate) / util + badDebt
+  );
+  const requiredTotalFeeRate = requiredDeployedApr * (safeDays / 365);
+  const requiredGrossFeeUsd = Math.max(0, input.coverageUsd) * requiredTotalFeeRate;
+
+  const durationMultiplier =
+    input.timeFactor > 0
+      ? (Math.pow(1 + input.timeFactor, safeDays) - 1) / input.timeFactor
+      : safeDays;
+  const requiredDailyBaseWithRisk =
+    durationMultiplier > 0 ? requiredTotalFeeRate / durationMultiplier : 0;
+  const ltvSpread =
+    Math.max(0, input.initialLtv - 0.5) * input.riskSpreadMultiplier;
+  const requiredBaseDailyFeeRate = Math.max(
+    0,
+    requiredDailyBaseWithRisk - ltvSpread
+  );
+
+  // Required utilization at current deployed APR to hit targetPortfolioApr
+  const netDeployedApr = currentResult.impliedDeployedApr - badDebt;
+  let requiredUtilization: number | null = null;
+  if (netDeployedApr > idleRate) {
+    const rawUtil = (targetPortfolioApr - idleRate) / (netDeployedApr - idleRate);
+    if (rawUtil <= 0) {
+      requiredUtilization = 0;
+    } else if (rawUtil <= 1) {
+      requiredUtilization = rawUtil;
+    }
+  }
+
+  const gapApr = currentResult.netPortfolioApr - targetPortfolioApr;
+
+  return {
+    targetPortfolioApr,
+    gapApr,
+    meetsTarget: gapApr >= -0.0005,
+    requiredDeployedApr,
+    requiredTotalFeeRate,
+    requiredGrossFeeUsd,
+    requiredBaseDailyFeeRate,
+    requiredUtilization,
+  };
+}
+
 export function simulateSettlement(
   loan: LoanPosition,
   protection: ProtectionRecord,
