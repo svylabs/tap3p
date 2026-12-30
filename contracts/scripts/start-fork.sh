@@ -8,13 +8,14 @@ if [ -f .env ]; then
   set +a
 fi
 
-if [ -z "${ALCHEMY_MAINNET_RPC_URL:-}" ] || [[ "$ALCHEMY_MAINNET_RPC_URL" == *"YOUR_ALCHEMY_API_KEY"* ]]; then
-  echo "Error: Set ALCHEMY_MAINNET_RPC_URL in .env (copy from .env.example)"
+RPC_URL="${MAINNET_RPC_URL:-${ALCHEMY_MAINNET_RPC_URL:-}}"
+if [ -z "$RPC_URL" ] || [[ "$RPC_URL" == *"YOUR_ALCHEMY_API_KEY"* ]]; then
+  echo "Error: Set MAINNET_RPC_URL or ALCHEMY_MAINNET_RPC_URL in .env (copy from .env.example)"
   exit 1
 fi
 
 ARGS=(
-  --fork-url "$ALCHEMY_MAINNET_RPC_URL"
+  --fork-url "$RPC_URL"
   --host 127.0.0.1
   --port 8545
   --chain-id 31337

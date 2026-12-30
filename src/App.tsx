@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { History, X, Plus } from 'lucide-react';
+import { ConnectButton } from '@rainbow-me/rainbowkit';
 import {
   ActivityEvent,
   CollateralSymbol,
@@ -15,16 +16,17 @@ import { AddProtectionPanel } from './components/AddProtectionPanel';
 import { ActiveLoanWorkspace } from './components/ActiveLoanWorkspace';
 import { IntentMarketView } from './components/IntentMarketView';
 import { UnderwriterPoolView } from './components/UnderwriterPoolView';
+import { OnChainWorkspace } from './components/OnChainWorkspace';
 import { LandingPage } from './components/LandingPage';
 import { Tap3pLogo } from './components/Tap3pLogo';
 import { WhitepaperView } from './components/WhitepaperView';
 
-type Tab = 'borrower' | 'intents' | 'pools';
+type Tab = 'onchain' | 'borrower' | 'intents' | 'pools';
 type FlowStep = 1 | 2 | 3;
 
 export function App() {
   const [view, setView] = useState<'landing' | 'app' | 'whitepaper'>('landing');
-  const [activeTab, setActiveTab] = useState<Tab>('borrower');
+  const [activeTab, setActiveTab] = useState<Tab>('onchain');
   const [step, setStep] = useState<FlowStep>(1);
   const [currentDay, setCurrentDay] = useState<number>(0);
   const [prices, setPrices] =
@@ -543,7 +545,8 @@ export function App() {
 
           <nav className="flex items-center gap-1">
             {[
-              { id: 'borrower' as Tab, label: 'Protect Loan' },
+              { id: 'onchain' as Tab, label: 'Live On-Chain' },
+              { id: 'borrower' as Tab, label: 'Simulator' },
               {
                 id: 'intents' as Tab,
                 label: 'Intent Book',
@@ -570,23 +573,36 @@ export function App() {
             ))}
           </nav>
 
-          <button
-            onClick={() => setShowActivity(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-white hover:bg-zinc-900 border border-zinc-800/80 transition cursor-pointer"
-          >
-            <History className="w-3.5 h-3.5" />
-            Activity
-            {events.length > 0 && (
-              <span className="font-mono text-[11px] text-zinc-500">
-                ({events.length})
-              </span>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <ConnectButton
+              accountStatus="address"
+              chainStatus="icon"
+              showBalance={false}
+            />
+            <button
+              onClick={() => setShowActivity(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-white hover:bg-zinc-900 border border-zinc-800/80 transition cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              Activity
+              {events.length > 0 && (
+                <span className="font-mono text-[11px] text-zinc-500">
+                  ({events.length})
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
+        {activeTab === 'onchain' && (
+          <OnChainWorkspace
+            onSwitchToSimulator={() => setActiveTab('borrower')}
+          />
+        )}
+
         {activeTab === 'borrower' && (
           <div className="max-w-2xl mx-auto">
             {/* Clean 3-Step Indicator */}

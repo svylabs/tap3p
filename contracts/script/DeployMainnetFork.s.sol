@@ -25,9 +25,11 @@ contract DeployMainnetFork {
     uint256 internal constant DEPLOYER_PK = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
     address internal constant DEPLOYER = 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266;
 
-    // Canonical Ethereum Mainnet Maker/Sky DSS & Uniswap v3 Addresses
+    // Canonical Ethereum Mainnet Maker/Sky DSS, Morpho Blue & Uniswap v3 Addresses
     address internal constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+    address internal constant WSTETH = 0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0;
     address internal constant DAI = 0x6B175474E89094C44Da98b954EedeAC495271d0F;
+    address internal constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
     address internal constant VAT = 0x35D1b3F3D7966A1DFe207aa4514C12a259A0492B;
     address internal constant CDP_MANAGER = 0x5ef30b9986345249bc32d8928B7ee64DE9435E39;
     address internal constant DAI_JOIN = 0x9759A6Ac90977b93B58547b4A71c78317f391A28;
@@ -73,22 +75,22 @@ contract DeployMainnetFork {
 
         UnderwriterPool alphaPool = new UnderwriterPool(
             address(hub),
-            DAI,
+            USDC,
             DEPLOYER,
             UnderwriterPool.PoolParams({
-                baseDailyFeeWad: 0.0008e18, // 0.08%/day
-                timeFactorWad: 0.045e18, // +4.5%/day exponential
-                riskSpreadMultiplierWad: 0.0006e18,
-                maxCoveragePerLoan: 200_000e18,
-                maxUtilizationWad: 0.92e18,
+                baseDailyFeeWad: 0.0005e18, // 0.05%/day
+                timeFactorWad: 0.03e18, // +3.0%/day exponential
+                riskSpreadMultiplierWad: 0.0004e18,
+                maxCoveragePerLoan: 200_000e6, // 200,000 USDC (6 decimals)
+                maxUtilizationWad: 0.90e18,
                 minDurationDays: 1,
                 maxDurationDays: 90,
                 maxInitialLtvWad: 0.84e18,
                 minProtectedHfWad: 1.25e18
             })
         );
-        alphaPool.setAllowedAdapter(address(makerAdapter), true);
         alphaPool.setAllowedAdapter(address(morphoAdapter), true);
+        alphaPool.setAllowedCollateral(WSTETH, true);
         alphaPool.setAllowedCollateral(WETH, true);
 
         hub.setAdapter(address(makerAdapter), true);
@@ -105,7 +107,9 @@ contract DeployMainnetFork {
             '  "rpcUrl": "http://127.0.0.1:8545",\n',
             '  "mainnetContracts": {\n',
             '    "weth": "', vm.toString(WETH), '",\n',
+            '    "wsteth": "', vm.toString(WSTETH), '",\n',
             '    "dai": "', vm.toString(DAI), '",\n',
+            '    "usdc": "', vm.toString(USDC), '",\n',
             '    "vat": "', vm.toString(VAT), '",\n',
             '    "cdpManager": "', vm.toString(CDP_MANAGER), '",\n',
             '    "daiJoin": "', vm.toString(DAI_JOIN), '",\n',
@@ -120,8 +124,8 @@ contract DeployMainnetFork {
             '    "tap3pHub": "', vm.toString(address(hub)), '",\n',
             '    "makerAdapter": "', vm.toString(address(makerAdapter)), '",\n',
             '    "morphoAdapter": "', vm.toString(address(morphoAdapter)), '",\n',
-            '    "corePool": "', vm.toString(address(corePool)), '",\n',
-            '    "alphaPool": "', vm.toString(address(alphaPool)), '"\n',
+            '    "daiPool": "', vm.toString(address(corePool)), '",\n',
+            '    "usdcPool": "', vm.toString(address(alphaPool)), '"\n',
             "  }\n",
             "}\n"
         );
