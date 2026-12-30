@@ -12,11 +12,15 @@ import {
   TrendingUp,
   ChevronDown,
   FileText,
+  CalendarClock,
+  Activity,
+  Building2,
+  Landmark,
 } from 'lucide-react';
 import { Tap3pLogo } from './Tap3pLogo';
 
 interface LandingPageProps {
-  onLaunchApp: (initialTab?: 'borrower' | 'intents' | 'pools') => void;
+  onLaunchApp: (initialTab?: 'borrower' | 'apr' | 'intents' | 'pools') => void;
   onOpenWhitepaper: () => void;
 }
 
@@ -69,6 +73,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </a>
             <a href="#underwriters" className="hover:text-white transition">
               Underwriters
+            </a>
+            <a href="#institutions" className="hover:text-white transition">
+              Institutions
             </a>
             <a href="#faq" className="hover:text-white transition">
               FAQ
@@ -403,8 +410,112 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* For Institutions */}
+      <section
+        id="institutions"
+        className="py-24 max-w-5xl mx-auto px-4 sm:px-6 w-full"
+      >
+        <div className="max-w-2xl mb-14">
+          <div className="text-xs font-mono uppercase tracking-wider text-indigo-400 mb-2">
+            For institutions
+          </div>
+          <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
+            On-demand protection for treasuries, funds, and trading desks.
+          </h2>
+          <p className="text-sm sm:text-base text-zinc-400 mt-3 leading-relaxed">
+            Bridge banking-hour gaps, macro volatility windows, and multisig
+            execution timelines without unwinding core positions or keeping
+            excess idle capital on standby.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="bg-[#12141a] border border-zinc-800/80 rounded-2xl p-7">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/12 border border-indigo-500/25 flex items-center justify-center mb-4">
+              <CalendarClock className="w-4 h-4 text-indigo-400" />
+            </div>
+            <h3 className="text-base font-semibold text-white mb-2">
+              Weekend &amp; banking-hour coverage
+            </h3>
+            <p className="text-sm text-zinc-400 leading-relaxed">
+              When wire rails, prime brokers, and fiat settlement windows are
+              closed over weekends or holidays, enable 2–3 day protection so
+              thin-liquidity wicks cannot liquidate positions before Monday
+              funding arrives.
+            </p>
+          </div>
+
+          <div className="bg-[#12141a] border border-zinc-800/80 rounded-2xl p-7">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/12 border border-indigo-500/25 flex items-center justify-center mb-4">
+              <Activity className="w-4 h-4 text-indigo-400" />
+            </div>
+            <h3 className="text-base font-semibold text-white mb-2">
+              Macro &amp; economic event windows
+            </h3>
+            <p className="text-sm text-zinc-400 leading-relaxed">
+              Ring-fence leveraged vaults ahead of FOMC decisions, CPI releases,
+              earnings catalysts, or major token unlocks with bounded-duration
+              buffers—without paying punitive options spreads or selling
+              collateral.
+            </p>
+          </div>
+
+          <div className="bg-[#12141a] border border-zinc-800/80 rounded-2xl p-7">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/12 border border-indigo-500/25 flex items-center justify-center mb-4">
+              <Building2 className="w-4 h-4 text-indigo-400" />
+            </div>
+            <h3 className="text-base font-semibold text-white mb-2">
+              Custody &amp; governance rebalancing buffer
+            </h3>
+            <p className="text-sm text-zinc-400 leading-relaxed">
+              Give DAO treasuries, MPC custodians, and multi-party risk
+              committees deterministic runway (up to 14 days) to approve
+              collateral top-ups or refinancings without forced market sales.
+            </p>
+          </div>
+
+          <div className="bg-[#12141a] border border-zinc-800/80 rounded-2xl p-7">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center mb-4">
+              <Landmark className="w-4 h-4 text-emerald-400" />
+            </div>
+            <h3 className="text-base font-semibold text-white mb-2">
+              Curated pools &amp; syndicated underwriting
+            </h3>
+            <p className="text-sm text-zinc-400 leading-relaxed">
+              Deploy idle institutional stablecoins into permissioned-parameter
+              Underwriter Pools or syndicate large Fill-or-Kill intents—earning
+              upfront fees backed by contract-enforced encumbrance and automated
+              expiry settlement.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-8 p-5 sm:p-6 rounded-2xl bg-[#12141a] border border-zinc-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-white">
+              Model institutional fees and underwriting yields
+            </div>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Compare net borrower cost against target underwriter APR across
+              short event windows.
+            </p>
+          </div>
+          <button
+            onClick={() => onLaunchApp('apr')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition cursor-pointer shrink-0"
+          >
+            Open APR Simulator
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </section>
+
       {/* FAQ Section */}
-      <section id="faq" className="py-24 max-w-3xl mx-auto px-4 sm:px-6 w-full">
+      <section
+        id="faq"
+        className="border-t border-zinc-800/70 bg-[#0d0f14] py-24 w-full"
+      >
+        <div className="max-w-3xl mx-auto px-4 sm:px-6">
         <div className="mb-12 text-center">
           <div className="text-xs font-mono uppercase tracking-wider text-indigo-400 mb-2">
             FAQ
@@ -443,6 +554,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
             );
           })}
+        </div>
         </div>
       </section>
 
